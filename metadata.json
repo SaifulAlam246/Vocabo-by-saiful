@@ -1,6 +1,8 @@
 {
-  "name": "Vocabo by Saiful",
-  "description": "Learn Words. Build Fluency. Personal Oxford 3000 English vocabulary learning platform with Bangla translations, contextual stories, and spaced revision.",
+  "name": "Saiful's Vocab",
+  "description": "Learn Words. Build Fluency. English vocabulary learning platform with structured Oxford 3000 lessons, Bangla translations, contextual stories, flashcards, quizzes, and spaced daily revision.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

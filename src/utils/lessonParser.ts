@@ -84,7 +84,8 @@ export function parseTermMeaningList(raw: string): TermMeaning[] {
 function normalizeLineText(line: string): string {
   return line
     .replace(/[\u00A0\u2007\u202F]/g, ' ')
-    .replace(/[\u200B-\u200D\uFEFF]/g, '');
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/(\d)\uFE0F?\u20E3/g, '$1. ');
 }
 
 type MajorSectionType = 'story' | 'banglaSummary' | 'storyWordReview';
@@ -120,7 +121,7 @@ function matchMajorSectionLabel(labelText: string): MajorSectionType | null {
 
   // 1. Check Story Word Review first (since it contains "story" and "word")
   if (
-    /^(?:story\s*word\s*review|story\s*words\s*review|word\s*review|words\s*review|vocabulary\s*review|story\s*vocabulary\s*review|review\s*of\s*(?:story|target)\s*words|words\s*used\s*in\s*(?:the\s*)?story|story\s*word\s*usage|story\s*word\s*list|গল্পে\s*শব্দের\s*ব্যবহার|গল্পের\s*শব্দ\s*পর্যালোচনা|শব্দ\s*পর্যালোচনা)(?:\s*\([^)]*\))?$/.test(
+    /^(?:story\s*word\s*review|story\s*words\s*review|word\s*review|words\s*review|vocabulary\s*review|story\s*vocabulary\s*(?:review|usage)|review\s*of\s*(?:story|target|the)?\s*words(?:\s+used\s+in\s+(?:the\s+)?story)?|words\s*used\s*in\s*(?:the\s*)?story|story\s*word\s*usage|story\s*words?\s*usage|story\s*word\s*list|গল্পে\s*শব্দের\s*ব্যবহার|গল্পের\s*শব্দ\s*পর্যালোচনা|শব্দ\s*পর্যালোচনা)(?:\s*\([^)]*\))?$/.test(
       clean
     )
   ) {
@@ -129,7 +130,7 @@ function matchMajorSectionLabel(labelText: string): MajorSectionType | null {
 
   // 2. Check Bangla Story Summary / Story Summary
   if (
-    /^(?:বাংলা\s*সারাংশ|বাংলা\s*গল্পের\s*সারাংশ|গল্পের\s*বাংলা\s*সারাংশ|গল্পের\s*সারাংশ|বাংলায়\s*সারাংশ|সারাংশ|bangla\s*summary|bangla\s*story\s*summary|story\s*bangla\s*summary|story\s*summary|bengali\s*summary|bengali\s*story\s*summary|summary\s*in\s*bangla|story\s*summary\s*\(bangla\)|summary\s*\(bangla\))(?:\s*\([^)]*\))?$/.test(
+    /^(?:বাংলা\s*সারাংশ|বাংলা\s*গল্পের\s*সারাংশ|গল্পের\s*বাংলা\s*সারাংশ|গল্পের\s*সারাংশ|গল্পের\s*বাংলা\s*অনুবাদ(?:\s*ও\s*সারাংশ)?|বাংলায়\s*(?:গল্পের\s*)?সারাংশ|সারাংশ|bangla\s*summary|bangla\s*story\s*summary|story\s*bangla\s*summary|story\s*summary(?:\s+in\s+(?:bangla|bengali))?|bengali\s*summary|bengali\s*story\s*summary|summary\s*in\s*(?:bangla|bengali)|(?:bangla|bengali)\s*translation\s*(?:of\s*(?:the\s*)?story)?|story\s*summary\s*\(bangla\)|summary\s*\(bangla\))(?:\s*\([^)]*\))?$/.test(
       clean
     )
   ) {
@@ -138,7 +139,7 @@ function matchMajorSectionLabel(labelText: string): MajorSectionType | null {
 
   // 3. Check Story
   if (
-    /^(?:story|the\s*story|short\s*story|english\s*story|mini\s*story|story\s*time|গল্প|ইংরেজি\s*গল্প|ছোট\s*গল্প)(?:\s*\([^)]*\)|\s+using\b.*)?$/.test(
+    /^(?:story|the\s*story|short\s*story|english\s*(?:short\s*)?story|mini\s*story|story\s*time|practice\s*story|contextual\s*story|reading\s*story|lesson\s*story|vocabulary\s*story|story\s*paragraph|story\s*section|গল্প|ইংরেজি\s*গল্প|ছোট\s*গল্প)(?:\s*\([^)]*\)|\s+using\b.*)?$/.test(
       clean
     )
   ) {
@@ -160,12 +161,17 @@ function detectMajorSectionHeader(
   const stripped = stripLeadingDecorations(normalized);
   if (!stripped) return null;
 
-  // Guard: If this looks like a numbered vocabulary entry (e.g. "## 1. Story") followed by a Meaning/Example field,
-  // treat it as a vocabulary word rather than the Story section.
-  const numberedWordMatch = stripped.match(/^(\d{1,3})\s*[.):\-–—]\s*(.+)$/);
-  if (numberedWordMatch && nextNonEmptyLine) {
-    const num = parseInt(numberedWordMatch[1], 10);
-    if (num >= 1 && num <= 10 && detectFieldLine(nextNonEmptyLine)) {
+  // Guard: If a numbered word entry (e.g. "## 1. Story") or "## Story" is immediately followed
+  // by a vocabulary definition field ("Meaning:", "Part of Speech:", "CEFR:", "Word:"), treat it as a vocabulary word.
+  if (nextNonEmptyLine) {
+    const nextField = detectFieldLine(nextNonEmptyLine);
+    const nextStandalone = detectStandaloneFieldLabel(nextNonEmptyLine);
+    const isNumberedEntry = /^\d{1,4}\s*[.):\-–—]\s*/.test(stripped);
+    if (
+      (isNumberedEntry && (nextField || nextStandalone)) ||
+      (nextField && (nextField.key === 'meaning' || nextField.key === 'pos' || nextField.key === 'cefr' || nextField.key === 'word')) ||
+      (nextStandalone && (nextStandalone === 'meaning' || nextStandalone === 'pos' || nextStandalone === 'cefr' || nextStandalone === 'word'))
+    ) {
       return null;
     }
   }
@@ -226,14 +232,17 @@ function detectMajorSectionHeader(
   }
 
   // Case D: Markdown heading starting with "Story ..." e.g. "## Story of Rafi" or "## Story 1" when short
-  if ((hasMarkdownHeading || isBoldBlock) && stripped.length <= 60) {
-    if (/^(?:story\s+word\s+review|word\s+review)\b/i.test(stripped)) {
+  if ((hasMarkdownHeading || isBoldBlock) && stripped.length <= 65) {
+    if (/^(?:story\s+word\s+review|word\s+review|review\s+of\s+(?:story|target)\s+words)\b/i.test(stripped)) {
       return { section: 'storyWordReview' };
     }
     if (/^(?:bangla\s+(?:story\s+)?summary|story\s+summary|বাংলা\s*(?:গল্পের\s*)?সারাংশ)\b/i.test(stripped)) {
       return { section: 'banglaSummary' };
     }
-    if (/^(?:the\s+|short\s+|english\s+)?story\b/i.test(stripped)) {
+    if (
+      /^(?:the\s+|short\s+|english\s+|practice\s+|contextual\s+)?story\b/i.test(stripped) &&
+      !/^story[\s\-]+(?:based\s+)?(?:vocabulary|words?\s+list)\b/i.test(stripped)
+    ) {
       return { section: 'story' };
     }
   }
@@ -246,6 +255,17 @@ interface ParsedWordHeader {
   word: string;
   partOfSpeech?: string;
   cefrLevel?: string;
+  isPlaceholder?: boolean;
+}
+
+function cleanResidualParens(text: string): string {
+  return text
+    .replace(/\(\s*[,;|/·\-–—]*\s*\)/g, ' ')
+    .replace(/\[\s*[,;|/·\-–—]*\s*\]/g, ' ')
+    .replace(/([(\[])\s*[,;|/·\-–—]+\s*/g, '$1')
+    .replace(/\s*[,;|/·\-–—]+\s*([)\]])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function extractPosAndCefr(rest: string): {
@@ -257,91 +277,175 @@ function extractPosAndCefr(rest: string): {
   let cefrLevel: string | undefined;
   let partOfSpeech: string | undefined;
 
-  // Extract CEFR level e.g. [B2], (B1), - C1, B2
-  const cefrMatch = working.match(/(?:\(|\[|\b)(A1|A2|B1|B2|C1|C2)(?:\)|\]|\b)/i);
+  // Extract CEFR level cleanly without stealing outer closing parens from "(adv., B1)"
+  const cefrMatch = working.match(
+    /(?:\(\s*(A1|A2|B1|B2|C1|C2)\s*\)|\[\s*(A1|A2|B1|B2|C1|C2)\s*\]|\b(A1|A2|B1|B2|C1|C2)\b)/i
+  );
   if (cefrMatch) {
-    cefrLevel = cefrMatch[1].toUpperCase();
-    working = working.replace(cefrMatch[0], ' ').trim();
+    cefrLevel = (cefrMatch[1] || cefrMatch[2] || cefrMatch[3]).toUpperCase();
+    working = cleanResidualParens(working.replace(cefrMatch[0], ' '));
+    working = working.replace(/^[\s\-–—:,|·]+|[\s\-–—:,|·]+$/g, '').trim();
   }
 
   // Extract POS in parens/brackets e.g. (v.), (noun), [adj.]
   const posParenMatch = working.match(
-    /(\(|\[)\s*(n\.?|v\.?|adj\.?|adv\.?|prep\.?|conj\.?|pron\.?|det\.?|excl\.?|noun|verb|adjective|adverb|preposition|conjunction|pronoun|phrasal verb|idiom)\s*(\)|\])/i
+    /(\(|\[)\s*(n\.?|v\.?|adj\.?|adv\.?|prep\.?|conj\.?|pron\.?|det\.?|excl\.?|noun|verb|adjective|adverb|preposition|conjunction|pronoun|determiner|phrasal verb|idiom)\s*(\)|\])/i
   );
   if (posParenMatch) {
     partOfSpeech = posParenMatch[2].trim();
-    working = working.replace(posParenMatch[0], ' ').trim();
+    working = cleanResidualParens(working.replace(posParenMatch[0], ' '));
   } else {
-    // Trailing - noun / , verb
+    // Trailing separator + POS e.g. "Abandon — verb", "Abandon | noun", "Abandon, adj."
     const posTrailMatch = working.match(
-      /(?:\s+[-–—,|/]\s+)(noun|verb|adjective|adverb|preposition|conjunction|n\.|v\.|adj\.|adv\.)$/i
+      /(?:\s*[-–—,|/·:]\s+)(noun|verb|adjective|adverb|preposition|conjunction|pronoun|determiner|phrasal verb|idiom|n\.|v\.|adj\.|adv\.)$/i
     );
-    if (posTrailMatch) {
+    if (posTrailMatch && posTrailMatch.index !== undefined) {
       partOfSpeech = posTrailMatch[1].trim();
       working = working.slice(0, posTrailMatch.index).trim();
     }
   }
 
-  // Clean trailing punctuation
-  working = working.replace(/^[\s\-–—:]+|[\s\-–—:,|]+$/g, '').trim();
+  // Clean leading/trailing punctuation
+  working = working.replace(/^[\s\-–—:,|·]+|[\s\-–—:,|·]+$/g, '').trim();
 
   return { cleanWord: working, partOfSpeech, cefrLevel };
+}
+
+function isNonWordTitleHeading(text: string): boolean {
+  const clean = text
+    .replace(/[:ঃ\-–—|/\s]+$/, '')
+    .trim()
+    .toLowerCase();
+  if (!clean) return true;
+  return /^(?:part\s*\d+.*|lesson\s*(?:\d+(?:\.\d+)?)?.*|unit\s*\d+.*|module\s*\d+.*|section\s*\d+.*|vocabulary(?:\s+(?:words?|list|notes?|batch|builder|generator))?|word\s*list|new\s+words?|target\s+words?|generated\s+(?:words?|vocabulary|entries)|ai\s+vocabulary(?:\s+generator)?|\d+\s+(?:english\s+)?words?)$/.test(
+    clean
+  );
+}
+
+function isAcceptableWordCandidate(cleanWord: string): boolean {
+  if (!cleanWord || cleanWord.length > 70) return false;
+  if (!/^[A-Za-z]/.test(cleanWord)) return false;
+  if (cleanWord.split(/\s+/).length > 6) return false;
+  if (cleanWord.includes(':')) return false;
+  // Reject prose sentences ending in punctuation (while allowing POS abbreviations)
+  const withoutAbbrev = cleanWord.replace(
+    /\b(?:n|v|adj|adv|prep|conj|pron|det|excl|etc)\./gi,
+    ''
+  );
+  if (/[.!?]$/.test(withoutAbbrev.trim())) return false;
+  return true;
+}
+
+function stripDecorationsForWordHeader(text: string): string {
+  return stripMarkdownWrapper(text)
+    .replace(/^[^\p{L}\p{N}\u0980-\u09FF]+/u, '')
+    .trim();
 }
 
 function detectWordHeader(line: string, nextNonEmptyLine?: string): ParsedWordHeader | null {
   const trimmed = normalizeLineText(line).trim();
   if (!trimmed) return null;
 
-  // Never treat known field labels or section headers as word headers
+  // Never treat known field labels or major section headers as word headers
   if (detectFieldLine(trimmed) || detectMajorSectionHeader(trimmed, nextNonEmptyLine)) {
     return null;
   }
 
-  // Case 1: Markdown heading with number: ## 51. Abandon or ### 1) Ability or ## Word 1: Abandon
-  const headingNumMatch = trimmed.match(
-    /^#{1,6}\s*(?:word\s*)?(\d{1,4})\s*[.):\-–—]\s*(.+)$/i
+  const nextIsField = Boolean(
+    nextNonEmptyLine &&
+      (detectFieldLine(nextNonEmptyLine) || detectStandaloneFieldLabel(nextNonEmptyLine))
   );
-  if (headingNumMatch) {
-    const num = parseInt(headingNumMatch[1], 10);
-    const rawWord = stripMarkdownWrapper(headingNumMatch[2]);
-    if (rawWord && rawWord.length <= 80) {
-      const { cleanWord, partOfSpeech, cefrLevel } = extractPosAndCefr(rawWord);
-      if (cleanWord) {
-        return { sourceNumber: num, word: cleanWord, partOfSpeech, cefrLevel };
+  const nextIsHeading = Boolean(
+    nextNonEmptyLine && /^\s*(?:>\s*)?(?:[-*•]\s+)?#{1,6}\s*\S/.test(nextNonEmptyLine)
+  );
+
+  // Case 1: Any Markdown heading (# .. ######), with optional blockquote/bullet prefix
+  // Examples: "## 1. Abandon", "> ## **1. Abandon**", "## Abandon", "### Abandon", "### **Abandon** (v.) [B2]", "## Word #1: Abandon"
+  const headingMatch = trimmed.match(/^(?:>\s*|[-*•]\s+)?#{1,6}\s*(.+)$/);
+  if (headingMatch) {
+    const innerCleaned = stripDecorationsForWordHeader(headingMatch[1]);
+    if (!innerCleaned) return null;
+
+    // 1a. Numbered Markdown heading: "1. Abandon", "Word 1: Abandon", "Word #1: Abandon"
+    const numMatch = innerCleaned.match(/^(?:word\s*#?\s*)?(\d{1,4})\s*[.):\-–—]\s*(.+)$/i);
+    if (numMatch) {
+      const num = parseInt(numMatch[1], 10);
+      const afterNum = numMatch[2]
+        .replace(/^(?:target\s+|vocabulary\s+|english\s+)?word\s*[:\-–—]\s*/i, '')
+        .trim();
+      if (afterNum && afterNum.length <= 85) {
+        const { cleanWord, partOfSpeech, cefrLevel } = extractPosAndCefr(afterNum);
+        if (cleanWord && (!isNonWordTitleHeading(cleanWord) || nextIsField)) {
+          return { sourceNumber: num, word: cleanWord, partOfSpeech, cefrLevel };
+        }
       }
     }
+
+    // 1b. Placeholder numbered heading like "## Word 1" or "### Word #1" followed by "Word: Resilient" / fields
+    const placeholderNumMatch = innerCleaned.match(/^word\s*#?\s*(\d{1,4})$/i);
+    if (placeholderNumMatch && nextIsField) {
+      const num = parseInt(placeholderNumMatch[1], 10);
+      return { sourceNumber: num, word: `Word ${num}`, isPlaceholder: true };
+    }
+
+    // 1c. Unnumbered Markdown heading: "## Abandon", "### Abandon", "## Word: Abandon", "## Abandon — verb [B2]"
+    const withoutWordPrefix = innerCleaned
+      .replace(/^(?:target\s+|vocabulary\s+|english\s+)?word\s*[:\-–—]\s*/i, '')
+      .trim();
+
+    if (withoutWordPrefix && withoutWordPrefix.length <= 85) {
+      const { cleanWord, partOfSpeech, cefrLevel } = extractPosAndCefr(withoutWordPrefix);
+      if (isAcceptableWordCandidate(cleanWord)) {
+        // Guard: skip parent/document title headings like "# Lesson 1" or "## Vocabulary List"
+        // when followed immediately by another heading or when matching known title patterns without fields.
+        if ((isNonWordTitleHeading(cleanWord) || nextIsHeading) && !nextIsField) {
+          return null;
+        }
+        return { word: cleanWord, partOfSpeech, cefrLevel };
+      }
+    }
+    return null;
   }
 
-  // Case 2: Bold or plain numbered line: **51. Abandon**, 51. **Abandon** (v.), **Word 10:** Abandon
-  const boldOrNumMatch = trimmed.match(
-    /^(?:\*\*|__)?\s*(?:word\s*)?(\d{1,4})\s*[.):\-–—]\s*(?:\*\*|__)?\s*(.+)$/i
+  // Case 2: Bold or plain numbered line (without #)
+  // Examples: "1. Abandon", "**1. Abandon**", "1. **Abandon** (v.)", "**Word 1:** Abandon", "Word #1: Abandon"
+  const cleanedLineForNum = stripDecorationsForWordHeader(trimmed);
+  const boldOrNumMatch = cleanedLineForNum.match(
+    /^(?:word\s*#?\s*)?(\d{1,4})\s*[.):\-–—]\s*(.+)$/i
   );
   if (boldOrNumMatch) {
     const num = parseInt(boldOrNumMatch[1], 10);
-    const rawWord = stripMarkdownWrapper(boldOrNumMatch[2]);
-    // Avoid matching long numbered sentences in story review or prose
-    if (
-      rawWord &&
-      /^[A-Za-z]/.test(rawWord) &&
-      rawWord.length <= 70 &&
-      rawWord.split(/\s+/).length <= 6 &&
-      !rawWord.includes(':') &&
-      !/[.!?]$/.test(rawWord.replace(/\b(?:n|v|adj|adv|prep|conj|pron|det|excl)\.$/i, ''))
-    ) {
+    const rawWord = boldOrNumMatch[2]
+      .replace(/^(?:target\s+|vocabulary\s+|english\s+)?word\s*[:\-–—]\s*/i, '')
+      .trim();
+    if (rawWord && rawWord.length <= 85) {
       const { cleanWord, partOfSpeech, cefrLevel } = extractPosAndCefr(rawWord);
-      if (cleanWord) {
+      if (isAcceptableWordCandidate(cleanWord) && (!isNonWordTitleHeading(cleanWord) || nextIsField)) {
         return { sourceNumber: num, word: cleanWord, partOfSpeech, cefrLevel };
       }
     }
   }
 
-  // Case 3: Markdown heading without number: ## Abandon or ### Abandon (v.)
-  const headingPlainMatch = trimmed.match(/^#{1,6}\s+([A-Za-z][A-Za-z\s'\-/()[\].*]{0,60})$/);
-  if (headingPlainMatch) {
-    const rawWord = stripMarkdownWrapper(headingPlainMatch[1]);
-    if (rawWord && rawWord.split(/\s+/).length <= 5) {
-      const { cleanWord, partOfSpeech, cefrLevel } = extractPosAndCefr(rawWord);
-      if (cleanWord) {
+  // Case 2b: Standalone placeholder "Word #1" or "Word 1" followed by field lines (e.g. copied from AI Generator UI)
+  const standalonePlaceholderMatch = cleanedLineForNum.match(/^word\s*#?\s*(\d{1,4})$/i);
+  if (standalonePlaceholderMatch && nextIsField) {
+    const num = parseInt(standalonePlaceholderMatch[1], 10);
+    return { sourceNumber: num, word: `Word ${num}`, isPlaceholder: true };
+  }
+
+  // Case 3: Unnumbered bold or plain word line (without #) ONLY when immediately followed by a vocabulary field line
+  // Examples: "**Abandon**", "**Abandon** (verb) [B2]", "Abandon (verb) [B2]", "Abandon"
+  if (nextIsField && !detectStandaloneFieldLabel(trimmed)) {
+    const isExplicitlyBold = /^\s*(?:\*\*|__)[^*_]+(?:\*\*|__)/.test(trimmed);
+    const candidateRaw = stripDecorationsForWordHeader(trimmed)
+      .replace(/^(?:target\s+|vocabulary\s+|english\s+)?word\s*[:\-–—]\s*/i, '')
+      .trim();
+    if (candidateRaw && candidateRaw.length <= 75) {
+      const { cleanWord, partOfSpeech, cefrLevel } = extractPosAndCefr(candidateRaw);
+      if (
+        isAcceptableWordCandidate(cleanWord) &&
+        (!isNonWordTitleHeading(cleanWord) || isExplicitlyBold)
+      ) {
         return { word: cleanWord, partOfSpeech, cefrLevel };
       }
     }
@@ -351,6 +455,7 @@ function detectWordHeader(line: string, nextNonEmptyLine?: string): ParsedWordHe
 }
 
 type WordFieldKey =
+  | 'word'
   | 'meaning'
   | 'example'
   | 'bangla'
@@ -359,60 +464,107 @@ type WordFieldKey =
   | 'pos'
   | 'cefr';
 
+function matchFieldLabelKey(rawLabel: string): WordFieldKey | null {
+  const label = rawLabel
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '')
+    .replace(/\s*\(\s*\d+\s*[–\-—to]+\s*\d+\s*\)\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  if (!label) return null;
+
+  if (/^(word|english\s*word|headword|target\s*word|vocabulary\s*word)$/.test(label)) {
+    return 'word';
+  }
+
+  if (
+    /^(meaning|bangla\s*meaning|bengali\s*meaning|word\s*meaning|meaning\s*in\s*(?:simple\s*)?(?:bangla|bengali)|simple\s*bangla\s*meaning|definition|bangla\s*definition|বাংলা\s*অর্থ|অর্থ|meaning\s*\((?:simple\s*)?(?:bangla|bengali)\))$/.test(
+      label
+    )
+  ) {
+    return 'meaning';
+  }
+
+  if (
+    /^(example|example\s*sentence|examples|sentence|english\s*example|natural\s*english\s*example|usage\s*example|example\s*\(english\)|example\s*in\s*english|উদাহরণ|বাক্য)$/.test(
+      label
+    )
+  ) {
+    return 'example';
+  }
+
+  if (
+    /^(বাংলা|bangla|bengali|translation|bangla\s*translation|bengali\s*translation|natural\s*bangla\s*translation|example\s*translation|bangla\s*example\s*translation|example\s*bangla\s*translation|translation\s*\(bangla\)|বাংলা\s*অনুবাদ|বাংলায়\s*অনুবাদ|উদাহরণের\s*বাংলা\s*অনুবাদ|অনুবাদ|অর্থ\s*ও\s*অনুবাদ)$/.test(
+      label
+    )
+  ) {
+    return 'bangla';
+  }
+
+  if (
+    /^(synonyms?|similar\s*words?|synonyms?\s*(?:with\s*bangla\s*meanings?|in\s*bangla|\((?:with\s*)?bangla\))|সমার্থক\s*শব্দ|সমার্থক)$/.test(
+      label
+    )
+  ) {
+    return 'synonyms';
+  }
+
+  if (
+    /^(antonyms?|opposite\s*words?|antonyms?\s*(?:with\s*bangla\s*meanings?|in\s*bangla|\((?:with\s*)?bangla\))|বিপরীত\s*শব্দ|বিপরীত)$/.test(
+      label
+    )
+  ) {
+    return 'antonyms';
+  }
+
+  if (/^(part\s*of\s*speech|pos|word\s*class|grammar|পদ)$/.test(label)) {
+    return 'pos';
+  }
+
+  if (/^(cefr|cefr\s*level|level|difficulty(?:\s*level)?)$/.test(label)) {
+    return 'cefr';
+  }
+
+  return null;
+}
+
+function detectStandaloneFieldLabel(line: string): WordFieldKey | null {
+  const trimmed = normalizeLineText(line).trim();
+  if (!trimmed || /[:ঃ]/.test(trimmed)) return null;
+  const cleaned = trimmed
+    .replace(/^[-*•]\s+/, '')
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '')
+    .replace(/`/g, '')
+    .trim();
+  return matchFieldLabelKey(cleaned);
+}
+
 function detectFieldLine(line: string): { key: WordFieldKey; value: string } | null {
   const trimmed = normalizeLineText(line).trim();
   if (!trimmed) return null;
 
-  // Strip leading bullet or bolding around label
+  // Strip leading bullet and bold/italic wrappers around label (e.g. "**Meaning:**", "**Meaning**:", "*Meaning:*")
   const normalized = trimmed
     .replace(/^[-*•]\s+/, '')
     .replace(/^\*\*([^*]+)\*\*/, '$1')
     .replace(/^__([^_]+)__/, '$1')
+    .replace(/^\*([^*]+)\*/, '$1')
     .trim();
 
-  const match = normalized.match(/^([^:ঃ]+?)\s*[:ঃ]\s*(.*)$/);
+  // Support ":" or "ঃ", or explicit bolded label followed by dash ("**Meaning** — ...")
+  let match = normalized.match(/^([^:ঃ]+?)\s*[:ঃ]\s*(.*)$/);
+  if (!match && /^\s*[-*•]?\s*(?:\*\*|__)[^*_]+(?:\*\*|__)\s*[—–\-]\s+/.test(trimmed)) {
+    match = normalized.match(/^([^—–\-]+?)\s*[—–\-]\s+(.*)$/);
+  }
   if (!match) return null;
 
-  const rawLabel = match[1].replace(/\*\*/g, '').trim().toLowerCase();
-  const value = cleanFieldValue(match[2]);
+  const key = matchFieldLabelKey(match[1]);
+  if (!key) return null;
 
-  if (
-    /^(meaning|bangla\s*meaning|bengali\s*meaning|word\s*meaning|বাংলা\s*অর্থ|অর্থ|meaning\s*\(bangla\))$/.test(
-      rawLabel
-    )
-  ) {
-    return { key: 'meaning', value };
-  }
-
-  if (/^(example|example\s*sentence|examples|sentence|উদাহরণ|বাক্য)$/.test(rawLabel)) {
-    return { key: 'example', value };
-  }
-
-  if (
-    /^(বাংলা|bangla|bengali|translation|bangla\s*translation|example\s*translation|বাংলা\s*অনুবাদ|অনুবাদ|অর্থ\s*ও\s*অনুবাদ)$/.test(
-      rawLabel
-    )
-  ) {
-    return { key: 'bangla', value };
-  }
-
-  if (/^(synonyms?|similar\s*words?|সমার্থক\s*শব্দ|সমার্থক)$/.test(rawLabel)) {
-    return { key: 'synonyms', value };
-  }
-
-  if (/^(antonyms?|opposite\s*words?|বিপরীত\s*শব্দ|বিপরীত)$/.test(rawLabel)) {
-    return { key: 'antonyms', value };
-  }
-
-  if (/^(part\s*of\s*speech|pos|word\s*class|পদ)$/.test(rawLabel)) {
-    return { key: 'pos', value };
-  }
-
-  if (/^(cefr|cefr\s*level|level)$/.test(rawLabel)) {
-    return { key: 'cefr', value };
-  }
-
-  return null;
+  return { key, value: cleanFieldValue(match[2]) };
 }
 
 export function parseStoryWordReview(raw: string): StoryReviewItem[] {
@@ -556,6 +708,7 @@ interface RawWordBlock {
   word: string;
   partOfSpeech?: string;
   cefrLevel?: string;
+  isPlaceholder?: boolean;
   meaningLines: string[];
   exampleLines: string[];
   banglaLines: string[];
@@ -564,9 +717,184 @@ interface RawWordBlock {
   unclassifiedLines: string[];
 }
 
+function unwrapOuterCodeFence(text: string): string {
+  const match = text.match(/^```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)\n```\s*$/);
+  return match ? match[1].trim() : text;
+}
+
+function tryParseJsonVocabPayload(text: string): ParseResult | null {
+  if (!text.startsWith('{') && !text.startsWith('[')) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+
+  let rawEntries: unknown[] | null = null;
+  let objRecord: Record<string, unknown> | null = null;
+
+  if (Array.isArray(parsed)) {
+    rawEntries = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    objRecord = parsed as Record<string, unknown>;
+    if (Array.isArray(objRecord.entries)) {
+      rawEntries = objRecord.entries;
+    } else if (Array.isArray(objRecord.words)) {
+      rawEntries = objRecord.words;
+    }
+  }
+
+  if (!rawEntries || rawEntries.length === 0) return null;
+
+  const mapTermList = (val: unknown): TermMeaning[] => {
+    if (typeof val === 'string') return parseTermMeaningList(val);
+    if (!Array.isArray(val)) return [];
+    return val
+      .map((item): TermMeaning | null => {
+        if (typeof item === 'string') {
+          const parsedItem = parseTermMeaningList(item);
+          return parsedItem[0] ?? null;
+        }
+        if (!item || typeof item !== 'object') return null;
+        const r = item as Record<string, unknown>;
+        const term = typeof r.term === 'string' ? r.term.trim() : '';
+        const meaning = typeof r.meaning === 'string' ? r.meaning.trim() : '';
+        if (!term) return null;
+        return meaning ? { term, meaning } : { term };
+      })
+      .filter((x): x is TermMeaning => x !== null);
+  };
+
+  const warnings: string[] = [];
+  const words: VocabWord[] = [];
+
+  for (let i = 0; i < rawEntries.length; i++) {
+    const item = rawEntries[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawWord = typeof rec.word === 'string' ? rec.word.trim() : '';
+    if (!rawWord) continue;
+
+    const banglaMeaning = String(
+      rec.banglaMeaning ?? rec.bangla_meaning ?? rec.meaning ?? ''
+    ).trim();
+    const exampleSentence = String(
+      rec.exampleSentence ?? rec.english_example ?? rec.example ?? ''
+    ).trim();
+    const banglaTranslation = String(
+      rec.banglaTranslation ?? rec.bangla_translation ?? rec.bangla ?? ''
+    ).trim();
+    const partOfSpeechRaw = String(rec.partOfSpeech ?? rec.part_of_speech ?? rec.pos ?? '').trim();
+    const cefrRaw = String(rec.cefrLevel ?? rec.cefr_level ?? rec.cefr ?? '')
+      .trim()
+      .toUpperCase();
+    const sourceNumRaw = rec.sourceNumber ?? rec.source_number;
+    const sourceNumber =
+      typeof sourceNumRaw === 'number' && Number.isFinite(sourceNumRaw) ? sourceNumRaw : undefined;
+
+    if (!banglaMeaning) warnings.push(`"${rawWord}": Meaning / বাংলা অর্থ was not detected.`);
+    if (!exampleSentence) warnings.push(`"${rawWord}": Example sentence was not detected.`);
+    if (!banglaTranslation) warnings.push(`"${rawWord}": Bangla translation was not detected.`);
+
+    words.push({
+      id: generateId('word'),
+      sourceNumber,
+      word: rawWord,
+      partOfSpeech: partOfSpeechRaw || undefined,
+      cefrLevel: cefrRaw || undefined,
+      banglaMeaning,
+      exampleSentence,
+      banglaTranslation,
+      synonyms: mapTermList(rec.synonyms),
+      antonyms: mapTermList(rec.antonyms),
+      isFavorite: false,
+      revisionStatus: 'new',
+      reviewCount: 0,
+      correctCount: 0,
+      incorrectCount: 0,
+      difficultCount: 0,
+    });
+  }
+
+  if (words.length === 0) return null;
+
+  const story =
+    objRecord && typeof objRecord.story === 'string' ? objRecord.story.trim() : '';
+  const banglaSummary =
+    objRecord && typeof (objRecord.banglaSummary ?? objRecord.bangla_summary) === 'string'
+      ? String(objRecord.banglaSummary ?? objRecord.bangla_summary).trim()
+      : '';
+  let storyWordReviewRaw =
+    objRecord && typeof (objRecord.storyWordReviewRaw ?? objRecord.story_word_review_raw) === 'string'
+      ? String(objRecord.storyWordReviewRaw ?? objRecord.story_word_review_raw).trim()
+      : '';
+  let storyWordReview = storyWordReviewRaw ? parseStoryWordReview(storyWordReviewRaw) : [];
+
+  const rawReviewArray = objRecord?.storyWordReview ?? objRecord?.story_word_review;
+  if (storyWordReview.length === 0 && Array.isArray(rawReviewArray)) {
+    storyWordReview = rawReviewArray
+      .map((item): StoryReviewItem | null => {
+        if (!item || typeof item !== 'object') return null;
+        const r = item as Record<string, unknown>;
+        const word = typeof r.word === 'string' ? r.word.trim() : '';
+        const meaning = typeof r.meaning === 'string' ? r.meaning.trim() : '';
+        const usage = typeof r.usage === 'string' ? r.usage.trim() : '';
+        if (!word) return null;
+        return {
+          id: generateId('rev'),
+          word,
+          meaning: meaning || undefined,
+          usage,
+        };
+      })
+      .filter((x): x is StoryReviewItem => x !== null);
+
+    if (!storyWordReviewRaw && storyWordReview.length > 0) {
+      storyWordReviewRaw = storyWordReview
+        .map((item, idx) => {
+          const meaningPart = item.meaning ? ` (${item.meaning})` : '';
+          const usagePart = item.usage ? `: ${item.usage}` : '';
+          return `${idx + 1}. **${item.word}**${meaningPart}${usagePart}`;
+        })
+        .join('\n');
+    }
+  }
+
+  if (words.length !== 10) {
+    warnings.unshift(
+      `Detected ${words.length} vocabulary word${words.length === 1 ? '' : 's'} (standard lessons have 10 words). You can review and edit below before saving.`
+    );
+  }
+  if (!story) warnings.push('Story section (## Story) was not found. You can add it manually below.');
+  if (!banglaSummary) {
+    warnings.push('Bangla Story Summary (## বাংলা সারাংশ) was not found. You can add it manually below.');
+  }
+  if (!storyWordReviewRaw && storyWordReview.length === 0) {
+    warnings.push('Story Word Review (## Story Word Review) was not found. You can add it manually below.');
+  }
+
+  return {
+    draft: {
+      words,
+      story,
+      banglaSummary,
+      storyWordReview,
+      storyWordReviewRaw,
+    },
+    warnings,
+    detectedWordCount: words.length,
+    hasStory: story.length > 0,
+    hasBanglaSummary: banglaSummary.length > 0,
+    hasStoryWordReview: storyWordReview.length > 0 || storyWordReviewRaw.length > 0,
+  };
+}
+
 export function parseLessonContent(rawInput: string): ParseResult {
   const warnings: string[] = [];
-  const normalizedInput = normalizeLineText(rawInput).replace(/\r\n/g, '\n').trim();
+  const preNormalized = normalizeLineText(rawInput).replace(/\r\n/g, '\n').trim();
+  const normalizedInput = unwrapOuterCodeFence(preNormalized);
 
   if (!normalizedInput) {
     return {
@@ -585,10 +913,16 @@ export function parseLessonContent(rawInput: string): ParseResult {
     };
   }
 
+  const jsonResult = tryParseJsonVocabPayload(normalizedInput);
+  if (jsonResult) {
+    return jsonResult;
+  }
+
   const lines = normalizedInput.split('\n');
   const wordBlocks: RawWordBlock[] = [];
   let currentWord: RawWordBlock | null = null;
   let currentField: WordFieldKey | null = null;
+  let awaitingStandaloneValue = false;
   let currentMajorSection: MajorSectionType | null = null;
 
   const sectionBuffers: Record<MajorSectionType, string[]> = {
@@ -621,6 +955,7 @@ export function parseLessonContent(rawInput: string): ParseResult {
         sectionBuffers[currentMajorSection].push('');
       } else {
         currentField = null;
+        awaitingStandaloneValue = false;
       }
       continue;
     }
@@ -633,6 +968,7 @@ export function parseLessonContent(rawInput: string): ParseResult {
       currentMajorSection = majorMatch.section;
       currentWord = null;
       currentField = null;
+      awaitingStandaloneValue = false;
 
       if (majorMatch.inlineContent) {
         sectionBuffers[majorMatch.section].push(majorMatch.inlineContent);
@@ -646,14 +982,32 @@ export function parseLessonContent(rawInput: string): ParseResult {
       continue;
     }
 
-    // Check if this line starts a new word entry
-    const wordHeader = detectWordHeader(trimmed, nextNonEmpty);
+    const isExplicitHeadingOrNumberedHeader =
+      /^(?:>\s*|[-*•]\s+)?#{1,6}\s*\S/.test(trimmed) ||
+      /^(?:[-*•]\s*)?(?:word\s*#?\s*)?\d{1,4}\s*[.):\-–—]\s*\S/i.test(
+        stripDecorationsForWordHeader(trimmed)
+      ) ||
+      /^word\s*#?\s*\d{1,4}$/i.test(stripDecorationsForWordHeader(trimmed));
+
+    const isFieldOrStandaloneLabel = Boolean(
+      detectFieldLine(trimmed) || detectStandaloneFieldLabel(trimmed)
+    );
+
+    // If a standalone label (e.g. "Word", "Part of Speech", "CEFR Level") just asked for its
+    // value on the next line, do not let detectWordHeader Case 3 mistake that value line for a new word.
+    const shouldCheckWordHeader =
+      !awaitingStandaloneValue || isExplicitHeadingOrNumberedHeader;
+
+    const wordHeader = shouldCheckWordHeader
+      ? detectWordHeader(trimmed, nextNonEmpty)
+      : null;
     if (wordHeader) {
       currentWord = {
         sourceNumber: wordHeader.sourceNumber,
         word: wordHeader.word,
         partOfSpeech: wordHeader.partOfSpeech,
         cefrLevel: wordHeader.cefrLevel,
+        isPlaceholder: wordHeader.isPlaceholder,
         meaningLines: [],
         exampleLines: [],
         banglaLines: [],
@@ -663,16 +1017,80 @@ export function parseLessonContent(rawInput: string): ParseResult {
       };
       wordBlocks.push(currentWord);
       currentField = null;
+      awaitingStandaloneValue = false;
       continue;
     }
 
-    // Check if this line is a vocabulary field
-    const field = detectFieldLine(trimmed);
-    if (field) {
+    // Check if this line is a vocabulary field (with ":" or standalone label on its own line)
+    const standaloneLabelKey = detectStandaloneFieldLabel(trimmed);
+    const field =
+      detectFieldLine(trimmed) ??
+      (standaloneLabelKey &&
+      !(
+        standaloneLabelKey === 'word' &&
+        nextNonEmpty &&
+        (detectFieldLine(nextNonEmpty) || detectStandaloneFieldLabel(nextNonEmpty))
+      )
+        ? { key: standaloneLabelKey, value: '' }
+        : null);
+
+    if (field && !(awaitingStandaloneValue && currentField === 'word' && !isFieldOrStandaloneLabel)) {
+      if (field.key === 'word') {
+        if (!field.value) {
+          // Label "Word" on its own line; next non-empty line carries the word value
+          if (!currentWord) {
+            currentWord = {
+              word: `Word ${wordBlocks.length + 1}`,
+              isPlaceholder: true,
+              meaningLines: [],
+              exampleLines: [],
+              banglaLines: [],
+              synonymsLines: [],
+              antonymsLines: [],
+              unclassifiedLines: [],
+            };
+            wordBlocks.push(currentWord);
+          }
+          currentField = 'word';
+          awaitingStandaloneValue = true;
+          continue;
+        }
+
+        const extracted = extractPosAndCefr(field.value || '');
+        const resolvedWord = extracted.cleanWord || field.value.trim();
+        if (currentWord && currentWord.isPlaceholder && resolvedWord) {
+          currentWord.word = resolvedWord;
+          if (!currentWord.partOfSpeech && extracted.partOfSpeech) {
+            currentWord.partOfSpeech = extracted.partOfSpeech;
+          }
+          if (!currentWord.cefrLevel && extracted.cefrLevel) {
+            currentWord.cefrLevel = extracted.cefrLevel;
+          }
+          currentWord.isPlaceholder = false;
+        } else if (resolvedWord) {
+          currentWord = {
+            word: resolvedWord,
+            partOfSpeech: extracted.partOfSpeech,
+            cefrLevel: extracted.cefrLevel,
+            meaningLines: [],
+            exampleLines: [],
+            banglaLines: [],
+            synonymsLines: [],
+            antonymsLines: [],
+            unclassifiedLines: [],
+          };
+          wordBlocks.push(currentWord);
+        }
+        currentField = null;
+        awaitingStandaloneValue = false;
+        continue;
+      }
+
       if (!currentWord) {
         // Field appeared before any word header — create placeholder word block so content is never lost
         currentWord = {
           word: `Word ${wordBlocks.length + 1}`,
+          isPlaceholder: true,
           meaningLines: [],
           exampleLines: [],
           banglaLines: [],
@@ -688,6 +1106,7 @@ export function parseLessonContent(rawInput: string): ParseResult {
 
       currentField = field.key;
       if (field.value) {
+        awaitingStandaloneValue = false;
         switch (field.key) {
           case 'meaning':
             currentWord.meaningLines.push(field.value);
@@ -706,18 +1125,45 @@ export function parseLessonContent(rawInput: string): ParseResult {
             break;
           case 'pos':
             currentWord.partOfSpeech = field.value;
+            currentField = null;
             break;
           case 'cefr':
             currentWord.cefrLevel = field.value.toUpperCase();
+            currentField = null;
             break;
         }
+      } else {
+        awaitingStandaloneValue = true;
       }
       continue;
     }
 
     // Non-empty continuation line inside a word block
     if (currentWord) {
-      if (currentField === 'meaning') {
+      awaitingStandaloneValue = false;
+      if (currentField === 'word') {
+        const extracted = extractPosAndCefr(trimmed);
+        const resolvedWord = extracted.cleanWord || trimmed;
+        if (currentWord.isPlaceholder && resolvedWord) {
+          currentWord.word = resolvedWord;
+          if (!currentWord.partOfSpeech && extracted.partOfSpeech) {
+            currentWord.partOfSpeech = extracted.partOfSpeech;
+          }
+          if (!currentWord.cefrLevel && extracted.cefrLevel) {
+            currentWord.cefrLevel = extracted.cefrLevel;
+          }
+          currentWord.isPlaceholder = false;
+        }
+        currentField = null;
+      } else if (currentField === 'pos') {
+        currentWord.partOfSpeech = currentWord.partOfSpeech
+          ? `${currentWord.partOfSpeech} ${trimmed}`
+          : trimmed;
+        currentField = null;
+      } else if (currentField === 'cefr') {
+        currentWord.cefrLevel = trimmed.toUpperCase();
+        currentField = null;
+      } else if (currentField === 'meaning') {
         currentWord.meaningLines.push(trimmed);
       } else if (currentField === 'example') {
         currentWord.exampleLines.push(trimmed);
@@ -823,35 +1269,45 @@ export function parseLessonContent(rawInput: string): ParseResult {
   };
 }
 
+export function formatVocabWordsToMarkdown(
+  words: VocabWord[],
+  startNumber = 1
+): string {
+  return words
+    .map((w, idx) => {
+      const num = w.sourceNumber ?? startNumber + idx;
+      const metaParts: string[] = [];
+      if (w.partOfSpeech) metaParts.push(`(${w.partOfSpeech})`);
+      if (w.cefrLevel) metaParts.push(`[${w.cefrLevel}]`);
+      const heading = `## ${num}. ${w.word}${metaParts.length ? ' ' + metaParts.join(' ') : ''}`;
+
+      const synText = w.synonyms
+        .map((s) => (s.meaning ? `${s.term} (${s.meaning})` : s.term))
+        .join(', ');
+      const antText = w.antonyms
+        .map((a) => (a.meaning ? `${a.term} (${a.meaning})` : a.term))
+        .join(', ');
+
+      return [
+        heading,
+        '',
+        `**Meaning:** ${w.banglaMeaning}`,
+        '',
+        `**Example:** ${w.exampleSentence}`,
+        '',
+        `**বাংলা:** ${w.banglaTranslation}`,
+        '',
+        `**Synonyms:** ${synText}`,
+        '',
+        `**Antonyms:** ${antText}`,
+      ].join('\n');
+    })
+    .join('\n\n---\n\n');
+}
+
 export function formatLessonToMarkdown(lesson: Lesson): string {
-  const wordBlocks = lesson.words.map((w, idx) => {
-    const num = w.sourceNumber ?? lesson.wordRangeStart + idx;
-    const metaParts: string[] = [];
-    if (w.partOfSpeech) metaParts.push(`(${w.partOfSpeech})`);
-    if (w.cefrLevel) metaParts.push(`[${w.cefrLevel}]`);
-    const heading = `## ${num}. ${w.word}${metaParts.length ? ' ' + metaParts.join(' ') : ''}`;
-
-    const synText = w.synonyms
-      .map((s) => (s.meaning ? `${s.term} (${s.meaning})` : s.term))
-      .join(', ');
-    const antText = w.antonyms
-      .map((a) => (a.meaning ? `${a.term} (${a.meaning})` : a.term))
-      .join(', ');
-
-    return [
-      heading,
-      '',
-      `**Meaning:** ${w.banglaMeaning}`,
-      '',
-      `**Example:** ${w.exampleSentence}`,
-      '',
-      `**বাংলা:** ${w.banglaTranslation}`,
-      '',
-      `**Synonyms:** ${synText}`,
-      '',
-      `**Antonyms:** ${antText}`,
-    ].join('\n');
-  });
+  const wordsMarkdown = formatVocabWordsToMarkdown(lesson.words, lesson.wordRangeStart);
+  const wordBlocks = wordsMarkdown ? [wordsMarkdown] : [];
 
   const reviewText =
     lesson.storyWordReview.length > 0

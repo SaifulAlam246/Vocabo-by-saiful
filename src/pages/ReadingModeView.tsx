@@ -25,6 +25,7 @@ interface ReadingModeViewProps {
   onToggleFocusMode: (focus: boolean) => void;
   onMarkStoryCompleted: (lessonId: string) => void;
   onNavigateAddLesson: () => void;
+  onOpenVocabulary?: (lessonId: string) => void;
 }
 
 type FontSizeOption = 'sm' | 'md' | 'lg' | 'xl';
@@ -42,6 +43,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
   onToggleFocusMode,
   onMarkStoryCompleted,
   onNavigateAddLesson,
+  onOpenVocabulary,
 }) => {
   const sortedLessons = useMemo(() => sortLessons(lessons), [lessons]);
   const [selectedLessonId, setSelectedLessonId] = useState<string>(() => {
@@ -78,16 +80,32 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
       const english = available.filter((v) => v.lang.toLowerCase().startsWith('en'));
       const list = english.length > 0 ? english : available;
       setVoices(list);
-      if (list.length > 0 && !selectedVoiceURI) {
-        setSelectedVoiceURI(list[0].voiceURI);
+      if (list.length > 0) {
+        setSelectedVoiceURI((prev) => prev || list[0].voiceURI);
       }
     };
     loadVoices();
-    window.speechSynthesis.onvoiceschanged = loadVoices;
+    const synth = window.speechSynthesis;
+    if (typeof synth.addEventListener === 'function') {
+      synth.addEventListener('voiceschanged', loadVoices);
+    }
     return () => {
-      window.speechSynthesis.cancel();
+      if (typeof synth.removeEventListener === 'function') {
+        synth.removeEventListener('voiceschanged', loadVoices);
+      }
+      if (synth.speaking || synth.pending) {
+        synth.cancel();
+      }
     };
-  }, [speechSupported, selectedVoiceURI]);
+  }, [speechSupported]);
+
+  // Sync when caller specifies an initialLessonId (e.g. jumping from LessonDetailView)
+  useEffect(() => {
+    if (initialLessonId && sortedLessons.some((l) => l.id === initialLessonId)) {
+      setSelectedLessonId(initialLessonId);
+      setParagraphIndex(0);
+    }
+  }, [initialLessonId, sortedLessons]);
 
   // Sync if selected lesson was deleted or changed
   useEffect(() => {
@@ -180,33 +198,68 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
     setIsPaused(false);
   };
 
-  const findMatchingWord = (token: string): VocabWord | undefined => {
-    if (!currentLesson) return undefined;
-    const lower = token.toLowerCase();
-    return currentLesson.words.find((w) => {
+  const vocabHighlightIndex = useMemo(() => {
+    const words = currentLesson?.words ?? [];
+    const terms: string[] = [];
+    const lookup = new Map<string, VocabWord>();
+
+    for (const w of words) {
       const target = w.word.trim().toLowerCase();
-      if (!target) return false;
-      return (
-        lower === target ||
-        (lower.startsWith(target) &&
-          ['s', 'es', 'ed', 'd', 'ing', 'ly'].includes(lower.slice(target.length)))
-      );
-    });
-  };
+      if (!target) continue;
+      if (!lookup.has(target)) {
+        lookup.set(target, w);
+      }
+      if (target.length >= 2) {
+        terms.push(w.word.trim());
+      }
+    }
+
+    const sortedTerms = Array.from(new Set(terms)).sort((a, b) => b.length - a.length);
+    const regex =
+      sortedTerms.length > 0
+        ? new RegExp(
+            `\\b(${sortedTerms.map(escapeRegExp).join('|')})(?:s|es|ed|d|ing|ly)?\\b`,
+            'gi'
+          )
+        : null;
+
+    const findWord = (token: string): VocabWord | undefined => {
+      const lower = token.trim().toLowerCase();
+      if (!lower) return undefined;
+      const direct = lookup.get(lower);
+      if (direct) return direct;
+
+      const suffixes = ['ing', 'es', 'ed', 'ly', 's', 'd'];
+      for (const suffix of suffixes) {
+        if (lower.endsWith(suffix) && lower.length > suffix.length + 1) {
+          const base = lower.slice(0, -suffix.length);
+          const match = lookup.get(base);
+          if (match) return match;
+        }
+      }
+      return undefined;
+    };
+
+    return { regex, findWord };
+  }, [currentLesson]);
+
+  const memoizedReviewItems = useMemo(() => {
+    if (!currentLesson) return [];
+    if (currentLesson.storyWordReviewRaw && currentLesson.storyWordReviewRaw.trim()) {
+      return parseStoryWordReview(currentLesson.storyWordReviewRaw);
+    }
+    return currentLesson.storyWordReview;
+  }, [currentLesson]);
 
   const renderInteractiveParagraph = (text: string) => {
     if (!currentLesson) return null;
-    const vocabTerms = currentLesson.words
-      .map((w) => w.word.trim())
-      .filter((w) => w.length >= 2)
-      .sort((a, b) => b.length - a.length);
-
+    const { regex, findWord } = vocabHighlightIndex;
     const boldSegments = text.split(/(\*\*[^*]+\*\*)/g);
 
     return boldSegments.map((seg, sIdx) => {
       if (seg.startsWith('**') && seg.endsWith('**')) {
         const inner = seg.slice(2, -2);
-        const matched = findMatchingWord(inner);
+        const matched = findWord(inner);
         if (!highlightVocab) {
           return <React.Fragment key={sIdx}>{inner}</React.Fragment>;
         }
@@ -232,20 +285,16 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
         );
       }
 
-      if (!highlightVocab || vocabTerms.length === 0) {
+      if (!highlightVocab || !regex) {
         return <React.Fragment key={sIdx}>{seg}</React.Fragment>;
       }
 
-      const pattern = new RegExp(
-        `\\b(${vocabTerms.map(escapeRegExp).join('|')})(?:s|es|ed|d|ing|ly)?\\b`,
-        'gi'
-      );
-      const parts = seg.split(pattern);
+      const parts = seg.split(regex);
 
       return (
         <React.Fragment key={sIdx}>
           {parts.map((part, i) => {
-            const matched = findMatchingWord(part);
+            const matched = i % 2 === 1 ? findWord(part) : undefined;
             if (matched) {
               return (
                 <React.Fragment key={i}>
@@ -285,10 +334,10 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
   }[lineSpacing];
 
   const paperThemeClass = {
-    auto: 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200',
-    light: 'bg-white border-slate-200 text-slate-900',
+    auto: 'bg-white dark:bg-[#111827] border-stone-200/90 dark:border-slate-800 text-slate-800 dark:text-slate-200',
+    light: 'bg-white border-stone-200/90 text-slate-900',
     sepia: 'bg-[#FBF7EE] border-[#E8DEC8] text-[#2C2416]',
-    dark: 'bg-slate-950 border-slate-800 text-slate-100',
+    dark: 'bg-[#0B1120] border-slate-800 text-slate-100',
   }[readingTheme];
 
   const readingProgressPct =
@@ -301,39 +350,55 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
   return (
     <div className={`space-y-6 ${focusMode ? 'max-w-3xl mx-auto py-2' : 'max-w-4xl mx-auto'}`}>
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display font-bold text-2xl sm:text-3xl text-slate-900 dark:text-slate-100">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-400">
+            Contextual Fluency
+          </p>
+          <h1 className="mt-1 font-display font-bold text-2xl sm:text-3xl tracking-tight text-slate-900 dark:text-slate-100">
             Reading Mode
           </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Read lesson stories comfortably. Tap any highlighted vocabulary word to see its meaning.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onToggleFocusMode(!focusMode)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-        >
-          {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-          <span>{focusMode ? 'Exit Focus Mode' : 'Focus Mode'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenVocabulary && currentLesson && (
+            <button
+              type="button"
+              onClick={() => onOpenVocabulary(currentLesson.id)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/40 border border-blue-200/90 dark:border-blue-800/70 text-blue-800 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Vocabulary Cards</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onToggleFocusMode(!focusMode)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+          >
+            {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span>{focusMode ? 'Exit Focus Mode' : 'Focus Mode'}</span>
+          </button>
+        </div>
       </div>
 
       {!currentLesson ? (
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center">
+        <div className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-10 text-center">
           <BookOpenText className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto mb-3" />
           <h2 className="font-display font-semibold text-lg text-slate-900 dark:text-slate-100">
             No Stories Available Yet
           </h2>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Add a lesson with a story to practice reading fluency.
           </p>
           <button
             type="button"
             onClick={onNavigateAddLesson}
-            className="mt-4 px-5 py-2.5 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700"
+            className="mt-4 px-5 py-2.5 rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
           >
             Add New Lesson
           </button>
@@ -341,13 +406,13 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
       ) : (
         <>
           {/* Story Selector & Reading Controls Toolbar */}
-          <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-4">
+          <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-4 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <select
                 value={currentLesson.id}
                 onChange={(e) => setSelectedLessonId(e.target.value)}
                 aria-label="Choose Story Lesson"
-                className="w-full sm:w-80 px-3 py-2 min-h-[42px] rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-900 dark:text-slate-100"
+                className="w-full sm:w-80 px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
               >
                 {sortedLessons.map((l) => (
                   <option key={l.id} value={l.id}>
@@ -358,13 +423,13 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                 ))}
               </select>
 
-              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg self-start">
+              <div className="flex items-center gap-1 p-1 bg-[#F1F0EB] dark:bg-[#0B1120] border border-stone-200/80 dark:border-slate-800 rounded-lg self-start">
                 <button
                   type="button"
                   onClick={() => setPracticeMode('full')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  className={`px-3 py-1.5 min-h-[40px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors ${
                     practiceMode === 'full'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                      ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
@@ -376,9 +441,9 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     setPracticeMode('paragraph');
                     setParagraphIndex(0);
                   }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  className={`px-3 py-1.5 min-h-[40px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors ${
                     practiceMode === 'paragraph'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                      ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
@@ -388,7 +453,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
             </div>
 
             {/* Typography & Display Controls */}
-            <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+            <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-stone-200/80 dark:border-slate-800 text-xs">
               {/* Font Size */}
               <div className="flex items-center gap-1">
                 <span className="text-slate-500 dark:text-slate-400 mr-1">Font:</span>
@@ -399,8 +464,8 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     onClick={() => setFontSize(sz)}
                     className={`px-2.5 py-1.5 rounded-md font-mono-num uppercase ${
                       fontSize === sz
-                        ? 'bg-blue-600 text-white font-semibold'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        ? 'bg-blue-700 text-white font-semibold'
+                        : 'bg-[#F1F0EB] dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                     }`}
                   >
                     {sz}
@@ -418,8 +483,8 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     onClick={() => setLineSpacing(sp)}
                     className={`px-2.5 py-1.5 rounded-md capitalize ${
                       lineSpacing === sp
-                        ? 'bg-blue-600 text-white font-semibold'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        ? 'bg-blue-700 text-white font-semibold'
+                        : 'bg-[#F1F0EB] dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                     }`}
                   >
                     {sp}
@@ -438,7 +503,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     className={`px-2.5 py-1.5 rounded-md capitalize ${
                       readingTheme === th
                         ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        : 'bg-[#F1F0EB] dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                     }`}
                   >
                     {th}
@@ -448,15 +513,15 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
             </div>
 
             {/* Highlight & Bangla Gloss & Optional Speech Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-stone-200/80 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setHighlightVocab((h) => !h)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  className={`px-3 py-1.5 min-h-[44px] sm:min-h-[34px] rounded-lg text-xs font-medium border transition-colors ${
                     highlightVocab
                       ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      : 'border-stone-200/90 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {highlightVocab ? 'Highlights: On' : 'Highlights: Off'}
@@ -465,10 +530,10 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowInlineBangla((b) => !b)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[34px] rounded-lg text-xs font-medium border transition-colors ${
                     showInlineBangla
                       ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      : 'border-stone-200/90 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {showInlineBangla ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
@@ -482,7 +547,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                   <button
                     type="button"
                     onClick={handleToggleSpeech}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[34px] rounded-lg text-xs font-medium bg-[#F1F0EB] dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-stone-200/80 dark:hover:bg-slate-700"
                   >
                     {isSpeaking && !isPaused ? (
                       <>
@@ -502,7 +567,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                       type="button"
                       onClick={handleStopSpeech}
                       aria-label="Stop reading"
-                      className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                      className="inline-flex items-center justify-center w-11 h-11 sm:w-9 sm:h-9 rounded-lg bg-[#F1F0EB] dark:bg-slate-800 text-slate-700 dark:text-slate-300"
                     >
                       <Square className="w-3.5 h-3.5" />
                     </button>
@@ -513,7 +578,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                       value={selectedVoiceURI}
                       onChange={(e) => setSelectedVoiceURI(e.target.value)}
                       aria-label="Select speech voice"
-                      className="max-w-[140px] px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200"
+                      className="max-w-[160px] px-2.5 py-1.5 min-h-[44px] sm:min-h-[34px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-xs text-slate-700 dark:text-slate-200"
                     >
                       {voices.map((v) => (
                         <option key={v.voiceURI} value={v.voiceURI}>
@@ -527,7 +592,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     value={speechRate}
                     onChange={(e) => setSpeechRate(Number(e.target.value))}
                     aria-label="Speech speed"
-                    className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono-num text-slate-700 dark:text-slate-200"
+                    className="px-2.5 py-1.5 min-h-[44px] sm:min-h-[34px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-xs font-mono-num text-slate-700 dark:text-slate-200"
                   >
                     <option value={0.75}>0.75x</option>
                     <option value={1}>1.0x</option>
@@ -548,9 +613,9 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
               </span>
               <span>{currentLesson.storyCompleted ? 'Story Completed' : `${readingProgressPct}%`}</span>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div className="h-1.5 w-full rounded-full bg-[#E4E3DC] dark:bg-slate-800 overflow-hidden">
               <div
-                className="h-full rounded-full bg-blue-600 transition-all duration-200"
+                className="h-full rounded-full bg-blue-700 dark:bg-blue-500 transition-all duration-200"
                 style={{ width: `${readingProgressPct}%` }}
               />
             </div>
@@ -574,7 +639,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                 className={`inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
                   currentLesson.storyCompleted
                     ? 'bg-emerald-600 text-white'
-                    : 'bg-blue-600 text-white hover:bg-blue-700'
+                    : 'bg-blue-700 text-white hover:bg-blue-800'
                 }`}
               >
                 <CheckCircle2 className="w-4 h-4" />
@@ -609,7 +674,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     onClick={() =>
                       setParagraphIndex((i) => Math.min(paragraphs.length - 1, i + 1))
                     }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-35"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-35"
                   >
                     <span>Next Paragraph</span>
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -630,7 +695,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
             <section
               role="region"
               aria-label="Selected vocabulary word details"
-              className="rounded-xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 p-5 shadow-md"
+              className="rounded-xl bg-white dark:bg-[#111827] border border-blue-200 dark:border-blue-800 p-5 shadow-md"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -655,13 +720,13 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                   type="button"
                   onClick={() => setInspectedWord(null)}
                   aria-label="Close word details"
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
               {inspectedWord.exampleSentence && (
-                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-sm text-slate-700 dark:text-slate-300 space-y-1">
+                <div className="mt-3 pt-3 border-t border-stone-200/80 dark:border-slate-800 text-sm text-slate-700 dark:text-slate-300 space-y-1">
                   <p>{inspectedWord.exampleSentence}</p>
                   {inspectedWord.banglaTranslation && (
                     <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -675,7 +740,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
 
           {/* Bangla Summary & Story Word Review (Separate Sections) */}
           <div className="space-y-4">
-            <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
+            <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
                   বাংলা সারাংশ (Bangla Summary)
@@ -683,7 +748,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowBanglaSummary((s) => !s)}
-                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                  className="px-2.5 py-1.5 min-h-[44px] sm:min-h-[32px] text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline"
                 >
                   {showBanglaSummary ? 'Hide' : 'Show'}
                 </button>
@@ -695,7 +760,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
               )}
             </section>
 
-            <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
+            <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
                   Story Word Review
@@ -703,59 +768,47 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowWordReview((s) => !s)}
-                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                  className="px-2.5 py-1.5 min-h-[44px] sm:min-h-[32px] text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline"
                 >
                   {showWordReview ? 'Hide' : 'Show'}
                 </button>
               </div>
               {showWordReview && (
                 <div className="mt-3">
-                  {(() => {
-                    const reviewItems =
-                      currentLesson.storyWordReviewRaw &&
-                      currentLesson.storyWordReviewRaw.trim()
-                        ? parseStoryWordReview(currentLesson.storyWordReviewRaw)
-                        : currentLesson.storyWordReview;
-
-                    if (reviewItems.length > 0) {
-                      return (
-                        <ul className="list-disc pl-5 space-y-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                          {reviewItems.map((item, idx) => (
-                            <li key={item.id || idx} className="pl-1">
-                              <strong className="font-semibold text-slate-900 dark:text-slate-100">
-                                {item.word}
-                              </strong>
-                              {item.meaning && (
-                                <span className="text-slate-500 dark:text-slate-400">
-                                  {' '}
-                                  ({item.meaning})
-                                </span>
-                              )}
-                              {item.phrase ? (
-                                <>
-                                  {' '}
-                                  <span aria-hidden="true">→</span>{' '}
-                                  <em className="italic text-slate-800 dark:text-slate-200">
-                                    {item.phrase}
-                                    {item.usage ? ':' : ''}
-                                  </em>
-                                  {item.usage ? <span> {item.usage}</span> : null}
-                                </>
-                              ) : item.usage ? (
-                                <span>: {item.usage}</span>
-                              ) : null}
-                            </li>
-                          ))}
-                        </ul>
-                      );
-                    }
-
-                    return (
-                      <p className="text-sm text-slate-500 py-2">
-                        No Story Word Review provided.
-                      </p>
-                    );
-                  })()}
+                  {memoizedReviewItems.length > 0 ? (
+                    <ul className="list-disc pl-5 space-y-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {memoizedReviewItems.map((item, idx) => (
+                        <li key={item.id || idx} className="pl-1">
+                          <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                            {item.word}
+                          </strong>
+                          {item.meaning && (
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {' '}
+                              ({item.meaning})
+                            </span>
+                          )}
+                          {item.phrase ? (
+                            <>
+                              {' '}
+                              <span aria-hidden="true">→</span>{' '}
+                              <em className="italic text-slate-800 dark:text-slate-200">
+                                {item.phrase}
+                                {item.usage ? ':' : ''}
+                              </em>
+                              {item.usage ? <span> {item.usage}</span> : null}
+                            </>
+                          ) : item.usage ? (
+                            <span>: {item.usage}</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-slate-500 py-2">
+                      No Story Word Review provided.
+                    </p>
+                  )}
                 </div>
               )}
             </section>
@@ -770,7 +823,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedLessonId(prevStoryLesson.id)}
-                className="inline-flex items-center gap-2 px-4 py-3 min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-2 px-4 py-3 min-h-[44px] rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Previous Story · Lesson {prevStoryLesson.lessonCode}</span>
@@ -783,7 +836,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedLessonId(nextStoryLesson.id)}
-                className="inline-flex items-center justify-end gap-2 px-4 py-3 min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center justify-end gap-2 px-4 py-3 min-h-[44px] rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <span>Next Story · Lesson {nextStoryLesson.lessonCode}</span>
                 <ArrowRight className="w-4 h-4" />

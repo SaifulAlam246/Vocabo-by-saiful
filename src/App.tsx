@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowLeft, RefreshCw } from 'lucide-react';
 import {
   ActivityStats,
   AdminAuthState,
@@ -16,16 +16,36 @@ import {
   VocabStoreData,
   VocabWord,
 } from './types/vocab';
+import {
+  SentenceStructure,
+  SentenceStructureCategory,
+  SentenceStructureProgressStore,
+  SentenceStructureSetupStatus,
+  StructureLearningStatus,
+} from './types/sentenceStructures';
+import {
+  PracticeQuestionAttempt,
+  PracticeSessionRecord,
+  PracticeStudioProgressStore,
+} from './types/practiceStudio';
 import { SAMPLE_LESSON_1_1 } from './data/sampleLesson';
+import {
+  STARTER_SENTENCE_CATEGORIES,
+  STARTER_SENTENCE_STRUCTURES,
+} from './data/sampleSentenceStructures';
 import { isSupabaseConfigured, supabase, supabaseConfigError } from './lib/supabaseClient';
 import {
+  AiLessonSupplement,
+  AiSaveDestination,
   deleteLessonInSupabase,
   deletePartInSupabase,
   deleteWordInSupabase,
+  fetchLessonRawInputFromSupabase,
   fetchSharedCurriculumFromSupabase,
   formatSupabaseError,
   isMissingTableError,
   migrateLocalLessonsToSupabase,
+  saveApprovedAiWordsToSupabase,
   saveLessonToSupabase,
   saveStoryAndReviewInSupabase,
   signInAdmin,
@@ -35,38 +55,270 @@ import {
   verifyAdminSession,
   verifySupabaseDatabaseSetup,
 } from './services/supabaseVocabService';
+import {
+  clearSessionStartMetadata,
+  evaluateSessionLifetime,
+  extractSessionIdFromJwt,
+  readSessionStartMetadata,
+  recordFreshSessionStart,
+  recordOAuthSessionStart,
+  SESSION_EXPIRED_EVENT,
+  SESSION_EXPIRED_MESSAGE,
+} from './lib/sessionLifetime';
+import {
+  formatAuthCallbackErrorMessage,
+  inspectAuthCallbackFromLocation,
+  isOAuthPopupWindow,
+  logoutCurrentUser,
+  notifyOpenerOfOAuthResult,
+  validateActiveSessionLifetime,
+  verifyOtpCallbackIfPresent,
+} from './services/supabaseAuthService';
+import {
+  fetchUserCloudProgress,
+  upsertUserCloudProgress,
+} from './services/supabaseProgressService';
+import {
+  clearIntendedDestination,
+  describeProtectedPageLabel,
+  IntendedDestination,
+  isAdminOnlyRoute,
+  isPublicRoute,
+  loadIntendedDestination,
+  resolvePostLoginDestination,
+  resolveRouteAccess,
+  saveIntendedDestination,
+} from './utils/routeGuard';
 import { getAdjacentLessons, groupLessonsIntoParts, sortLessons } from './utils/numbering';
 import { computeNextWordReviewState, isWordDueForReview } from './utils/spacedRepetition';
 import { DEFAULT_ACTIVITY, getLocalDateString, loadStore, saveStore } from './utils/storage';
 import {
   applyPersonalProgressToLessons,
   clearPersonalProgress,
+  createDefaultPersonalProgress,
   getLessonProgressKeys,
   getWordProgressKeys,
+  hasMeaningfulPersonalProgress,
+  isCurriculumCacheFresh,
   loadCachedSupabaseCurriculum,
   loadPersonalProgress,
+  mergePersonalProgress,
   PersonalProgressStore,
   saveCachedSupabaseCurriculum,
   savePersonalProgress,
 } from './utils/personalProgress';
+import {
+  deleteSentenceCategory,
+  deleteSentenceStructure,
+  fetchSentenceModuleFromSupabase,
+  saveSentenceStructure,
+  seedStarterSentenceStructures,
+  upsertSentenceCategory,
+  verifySentenceTablesSetup,
+} from './services/supabaseSentenceService';
+import {
+  createEmptySentenceProgressStore,
+  hasMeaningfulSentenceProgress,
+  loadCachedSentenceModule,
+  loadSentenceProgress,
+  mergeSentenceProgress,
+  recordStructurePracticeAttempt,
+  saveCachedSentenceModule,
+  saveSentenceProgress,
+  toggleStructureFavorite,
+  updateStructureStatus,
+} from './utils/sentenceProgress';
+import {
+  createEmptyPracticeStudioProgress,
+  hasMeaningfulPracticeStudioProgress,
+  loadPracticeStudioProgress,
+  mergePracticeStudioProgress,
+  recordPracticeSessionResult,
+  savePracticeStudioProgress,
+} from './utils/practiceStudioProgress';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { WordDetailModal, WordOccurrence } from './components/WordDetailModal';
-import { DashboardView } from './pages/DashboardView';
-import { PartsAndLessonsView } from './pages/PartsAndLessonsView';
-import { LessonDetailView } from './pages/LessonDetailView';
-import { AddEditLessonView } from './pages/AddEditLessonView';
-import { AdminDashboardView } from './pages/AdminDashboardView';
-import { VocabularyLibraryView } from './pages/VocabularyLibraryView';
-import { FlashcardsView } from './pages/FlashcardsView';
-import { QuizView } from './pages/QuizView';
-import { DailyRevisionView } from './pages/DailyRevisionView';
-import { ReadingModeView } from './pages/ReadingModeView';
-import { ProgressTrackerView } from './pages/ProgressTrackerView';
-import { FavoritesView } from './pages/FavoritesView';
-import { SettingsView } from './pages/SettingsView';
+import { LandingView } from './pages/LandingView';
+import type { AdminTab } from './pages/AdminDashboardView';
+import type { LoginBannerNotice } from './pages/AuthViews';
+
+const DashboardView = lazy(() =>
+  import('./pages/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const PartsAndLessonsView = lazy(() =>
+  import('./pages/PartsAndLessonsView').then((m) => ({ default: m.PartsAndLessonsView }))
+);
+const LessonDetailView = lazy(() =>
+  import('./pages/LessonDetailView').then((m) => ({ default: m.LessonDetailView }))
+);
+const AddEditLessonView = lazy(() =>
+  import('./pages/AddEditLessonView').then((m) => ({ default: m.AddEditLessonView }))
+);
+const AdminAiVocabGenerator = lazy(() =>
+  import('./components/AdminAiVocabGenerator').then((m) => ({ default: m.AdminAiVocabGenerator }))
+);
+const AdminDashboardView = lazy(() =>
+  import('./pages/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
+);
+const VocabularyLibraryView = lazy(() =>
+  import('./pages/VocabularyLibraryView').then((m) => ({ default: m.VocabularyLibraryView }))
+);
+const FlashcardsView = lazy(() =>
+  import('./pages/FlashcardsView').then((m) => ({ default: m.FlashcardsView }))
+);
+const QuizView = lazy(() =>
+  import('./pages/QuizView').then((m) => ({ default: m.QuizView }))
+);
+const DailyRevisionView = lazy(() =>
+  import('./pages/DailyRevisionView').then((m) => ({ default: m.DailyRevisionView }))
+);
+const ReadingModeView = lazy(() =>
+  import('./pages/ReadingModeView').then((m) => ({ default: m.ReadingModeView }))
+);
+const ProgressTrackerView = lazy(() =>
+  import('./pages/ProgressTrackerView').then((m) => ({ default: m.ProgressTrackerView }))
+);
+const FavoritesView = lazy(() =>
+  import('./pages/FavoritesView').then((m) => ({ default: m.FavoritesView }))
+);
+const SettingsView = lazy(() =>
+  import('./pages/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const SentenceStructuresView = lazy(() =>
+  import('./pages/SentenceStructuresView').then((m) => ({ default: m.SentenceStructuresView }))
+);
+const PracticeStudioView = lazy(() =>
+  import('./pages/PracticeStudioView').then((m) => ({ default: m.PracticeStudioView }))
+);
+const LoginView = lazy(() =>
+  import('./pages/AuthViews').then((m) => ({ default: m.LoginView }))
+);
+const RegisterView = lazy(() =>
+  import('./pages/AuthViews').then((m) => ({ default: m.RegisterView }))
+);
+const ForgotPasswordView = lazy(() =>
+  import('./pages/AuthViews').then((m) => ({ default: m.ForgotPasswordView }))
+);
+const ResetPasswordView = lazy(() =>
+  import('./pages/AuthViews').then((m) => ({ default: m.ResetPasswordView }))
+);
+const AuthCallbackView = lazy(() =>
+  import('./pages/AuthViews').then((m) => ({ default: m.AuthCallbackView }))
+);
+
+const PageSkeleton = () => (
+  <div className="space-y-4 animate-pulse" aria-label="Loading view">
+    <div className="h-8 w-52 rounded-lg bg-stone-200/80 dark:bg-slate-800" />
+    <div className="h-4 w-72 rounded bg-stone-200/60 dark:bg-slate-800/70" />
+    <div className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-6 space-y-4">
+      <div className="h-5 w-40 rounded bg-stone-200/70 dark:bg-slate-800" />
+      <div className="h-24 rounded-lg bg-stone-100 dark:bg-slate-900" />
+      <div className="h-24 rounded-lg bg-stone-100 dark:bg-slate-900" />
+    </div>
+  </div>
+);
+
+const ROUTABLE_PAGES: ReadonlySet<AppPage> = new Set([
+  'landing',
+  'login',
+  'register',
+  'forgot-password',
+  'reset-password',
+  'auth-callback',
+  'dashboard',
+  'parts-lessons',
+  'library',
+  'sentence-structures',
+  'practice-studio',
+  'flashcards',
+  'quiz',
+  'revision',
+  'reading',
+  'progress',
+  'favorites',
+  'add-lesson',
+  'edit-lesson',
+  'admin',
+  'settings',
+]);
+
+function isSupabaseAuthFragment(rawHash: string): boolean {
+  const lower = rawHash.toLowerCase();
+  return (
+    lower.includes('access_token=') ||
+    lower.includes('refresh_token=') ||
+    lower.includes('type=recovery') ||
+    lower.includes('type=signup') ||
+    lower.includes('type=email') ||
+    lower.includes('error_description=') ||
+    lower.includes('error_code=')
+  );
+}
+
+function parseRouteFromLocation(): { page: AppPage; lessonTarget: string | null } {
+  if (typeof window === 'undefined') {
+    return { page: 'landing', lessonTarget: null };
+  }
+
+  const callbackInfo = inspectAuthCallbackFromLocation(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash
+  );
+
+  if (callbackInfo.isRecovery) {
+    return { page: 'reset-password', lessonTarget: null };
+  }
+
+  if (
+    callbackInfo.isCallbackRoute ||
+    callbackInfo.isSignupConfirmation ||
+    callbackInfo.hasAuthParams
+  ) {
+    return { page: 'auth-callback', lessonTarget: null };
+  }
+
+  const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+  const rawPath = window.location.pathname.replace(/^\/+/, '').trim();
+
+  const route = rawHash || rawPath;
+
+  if (!route || route === 'home' || route === 'landing') {
+    return { page: 'landing', lessonTarget: null };
+  }
+
+  if (route === 'vocabulary') {
+    return { page: 'library', lessonTarget: null };
+  }
+
+  if (route.startsWith('lesson/')) {
+    const target = decodeURIComponent(route.slice('lesson/'.length)).trim();
+    if (target) {
+      return { page: 'lesson-detail', lessonTarget: target };
+    }
+    return { page: 'parts-lessons', lessonTarget: null };
+  }
+
+  if (ROUTABLE_PAGES.has(route as AppPage)) {
+    return { page: route as AppPage, lessonTarget: null };
+  }
+
+  return { page: 'landing', lessonTarget: null };
+}
+
+function buildHashForRoute(page: AppPage, lessonTarget?: string | null): string {
+  if (page === 'landing') return '';
+  if (page === 'lesson-detail' && lessonTarget) {
+    return `#/lesson/${encodeURIComponent(lessonTarget)}`;
+  }
+  if (page === 'edit-lesson') {
+    return '#/parts-lessons';
+  }
+  return `#/${page}`;
+}
 
 function recordActivityDay(prev: ActivityStats, delta = 1): ActivityStats {
   const today = getLocalDateString();
@@ -87,9 +339,9 @@ export default function App() {
   // Local fallback store (used only when Supabase env vars are not configured)
   const [localStore, setLocalStore] = useState<VocabStoreData>(() => loadStore());
 
-  // Personal per-device progress store (used when Supabase is active so visitors never share personal state)
+  // Personal per-user progress store (initialized cleanly; scoped per authenticated userId once resolved)
   const [personalProgress, setPersonalProgress] = useState<PersonalProgressStore>(() =>
-    loadPersonalProgress()
+    isSupabaseConfigured ? createDefaultPersonalProgress() : loadPersonalProgress()
   );
 
   // Shared Supabase curriculum state
@@ -101,12 +353,17 @@ export default function App() {
   const [sharedLessons, setSharedLessons] = useState<Lesson[]>(
     () => initialCache?.lessons ?? []
   );
-  const [supabaseLoading, setSupabaseLoading] = useState<boolean>(isSupabaseConfigured);
+  const [supabaseLoading, setSupabaseLoading] = useState<boolean>(
+    isSupabaseConfigured &&
+      !(initialCache && initialCache.lessons.length > 0 && isCurriculumCacheFresh(initialCache))
+  );
   const [supabaseSyncing, setSupabaseSyncing] = useState<boolean>(false);
   const [supabaseError, setSupabaseError] = useState<string | null>(null);
   const [supabaseSetupStatus, setSupabaseSetupStatus] = useState<SupabaseSetupStatus | null>(null);
+  const inFlightVocabSyncRef = useRef<Promise<void> | null>(null);
+  const inFlightSentenceSyncRef = useRef<Promise<void> | null>(null);
 
-  // Admin auth state (always verified against public.admin_users in Supabase)
+  // Admin & User auth state (always verified against public.admin_users in Supabase)
   const [adminAuth, setAdminAuth] = useState<AdminAuthState>({
     configured: isSupabaseConfigured,
     loading: isSupabaseConfigured,
@@ -116,8 +373,48 @@ export default function App() {
     error: null,
   });
   const [adminLoginOpen, setAdminLoginOpen] = useState<boolean>(false);
+  const [passwordRecoverySession, setPasswordRecoverySession] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const cb = inspectAuthCallbackFromLocation(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash
+    );
+    return cb.isRecovery;
+  });
+  const [intendedDestination, setIntendedDestination] = useState<IntendedDestination | null>(() =>
+    loadIntendedDestination()
+  );
+  const [authBanner, setAuthBanner] = useState<LoginBannerNotice | null>(null);
+  const [callbackError, setCallbackError] = useState<string | null>(null);
+  const [oauthPopupCompleted, setOAuthPopupCompleted] = useState<boolean>(false);
 
-  const [currentPage, setCurrentPage] = useState<AppPage>('dashboard');
+  const authSeqRef = useRef(0);
+  const currentUserIdRef = useRef<string | null>(null);
+  const hydratedCloudUserIdRef = useRef<string | null>(null);
+  const pendingCloudSyncRef = useRef(false);
+  const cloudSyncDebounceRef = useRef<number | null>(null);
+  const sessionExpiresAtRef = useRef<number | null>(null);
+  const expiringSessionRef = useRef(false);
+  const callbackHandledRef = useRef(false);
+  const callbackModeRef = useRef<boolean>(
+    typeof window !== 'undefined'
+      ? (() => {
+          const cb = inspectAuthCallbackFromLocation(
+            window.location.pathname,
+            window.location.search,
+            window.location.hash
+          );
+          return !cb.isRecovery && (cb.isCallbackRoute || cb.hasAuthParams);
+        })()
+      : false
+  );
+
+  const initialRoute = useMemo(() => parseRouteFromLocation(), []);
+  const [currentPage, setCurrentPage] = useState<AppPage>(initialRoute.page);
+  const [pendingLessonTarget, setPendingLessonTarget] = useState<string | null>(
+    initialRoute.lessonTarget
+  );
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
   const [preferredPartNumber, setPreferredPartNumber] = useState<number | undefined>(undefined);
   const [revisionFilterFavorites, setRevisionFilterFavorites] = useState<boolean>(false);
@@ -128,6 +425,42 @@ export default function App() {
   const [lessonToDelete, setLessonToDelete] = useState<Lesson | null>(null);
   const [confirmDeleteAllOpen, setConfirmDeleteAllOpen] = useState<boolean>(false);
   const [savingLesson, setSavingLesson] = useState<boolean>(false);
+  const [editingLessonRawInput, setEditingLessonRawInput] = useState<string | undefined>(undefined);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(undefined);
+
+  // Sentence Structures state (independent Phase 3 module)
+  const initialSentenceCache = useMemo(() => loadCachedSentenceModule(), []);
+  const [sentenceProgress, setSentenceProgress] = useState<SentenceStructureProgressStore>(() =>
+    isSupabaseConfigured ? createEmptySentenceProgressStore() : loadSentenceProgress()
+  );
+  // Phase 4 Practice Studio state
+  const [practiceStudioProgress, setPracticeStudioProgress] =
+    useState<PracticeStudioProgressStore>(() =>
+      isSupabaseConfigured ? createEmptyPracticeStudioProgress() : loadPracticeStudioProgress()
+    );
+  const [localSentenceCategories, setLocalSentenceCategories] = useState<
+    SentenceStructureCategory[]
+  >(() =>
+    initialSentenceCache && initialSentenceCache.categories.length > 0
+      ? initialSentenceCache.categories
+      : STARTER_SENTENCE_CATEGORIES
+  );
+  const [localSentenceStructures, setLocalSentenceStructures] = useState<SentenceStructure[]>(
+    () =>
+      initialSentenceCache && initialSentenceCache.structures.length > 0
+        ? initialSentenceCache.structures
+        : STARTER_SENTENCE_STRUCTURES
+  );
+  const [supabaseSentenceCategories, setSupabaseSentenceCategories] = useState<
+    SentenceStructureCategory[]
+  >(() => (isSupabaseConfigured ? (initialSentenceCache?.categories ?? []) : []));
+  const [supabaseSentenceStructures, setSupabaseSentenceStructures] = useState<
+    SentenceStructure[]
+  >(() => (isSupabaseConfigured ? (initialSentenceCache?.structures ?? []) : []));
+  const [sentenceLoading, setSentenceLoading] = useState<boolean>(isSupabaseConfigured);
+  const [sentenceTablesMissing, setSentenceTablesMissing] = useState<boolean>(false);
+  const [sentenceSetupStatus, setSentenceSetupStatus] =
+    useState<SentenceStructureSetupStatus | null>(null);
 
   const canManageContent = isSupabaseConfigured ? adminAuth.isAdmin : true;
 
@@ -155,6 +488,17 @@ export default function App() {
     [effectiveLessons, effectiveSettings, effectiveActivity]
   );
 
+  const latestProgressRef = useRef({
+    personal: personalProgress,
+    sentence: sentenceProgress,
+    studio: practiceStudioProgress,
+  });
+  latestProgressRef.current = {
+    personal: personalProgress,
+    sentence: sentenceProgress,
+    studio: practiceStudioProgress,
+  };
+
   // Persist local store ONLY in non-Supabase mode so legacy localStorage is never overwritten when Supabase is active
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -162,12 +506,45 @@ export default function App() {
     }
   }, [localStore]);
 
-  // Persist personal progress separately
+  // Persist personal progress to user-scoped localStorage immediately on change
   useEffect(() => {
     if (isSupabaseConfigured) {
+      if (adminAuth.userId) {
+        savePersonalProgress(personalProgress, adminAuth.userId);
+      }
+    } else {
       savePersonalProgress(personalProgress);
     }
-  }, [personalProgress]);
+  }, [personalProgress, adminAuth.userId]);
+
+  // Persist Sentence Structures personal progress separately (user-scoped when Supabase is active)
+  useEffect(() => {
+    if (isSupabaseConfigured) {
+      if (adminAuth.userId) {
+        saveSentenceProgress(sentenceProgress, adminAuth.userId);
+      }
+    } else {
+      saveSentenceProgress(sentenceProgress);
+    }
+  }, [sentenceProgress, adminAuth.userId]);
+
+  // Persist Phase 4 Practice Studio personal progress separately (user-scoped when Supabase is active)
+  useEffect(() => {
+    if (isSupabaseConfigured) {
+      if (adminAuth.userId) {
+        savePracticeStudioProgress(practiceStudioProgress, adminAuth.userId);
+      }
+    } else {
+      savePracticeStudioProgress(practiceStudioProgress);
+    }
+  }, [practiceStudioProgress, adminAuth.userId]);
+
+  // Persist local Sentence Structures in non-Supabase mode
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      saveCachedSentenceModule(localSentenceCategories, localSentenceStructures);
+    }
+  }, [localSentenceCategories, localSentenceStructures]);
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -219,76 +596,761 @@ export default function App() {
   const refreshFromSupabase = useCallback(
     async (silent = false) => {
       if (!isSupabaseConfigured) return;
-      setSupabaseSyncing(true);
-      setSupabaseError(null);
-      try {
-        const [{ parts, lessons }, status] = await Promise.all([
-          fetchSharedCurriculumFromSupabase(),
-          verifySupabaseDatabaseSetup(),
-        ]);
-        setSharedParts(parts);
-        setSharedLessons(lessons);
-        setSupabaseSetupStatus(status);
-        saveCachedSupabaseCurriculum(parts, lessons);
-      } catch (err) {
-        if (isMissingTableError(err)) {
-          const status = await verifySupabaseDatabaseSetup().catch(() => null);
-          if (status) setSupabaseSetupStatus(status);
-          const missingMsg =
-            'Database tables have not been created in Supabase yet. Run supabase/migrations/001_vocabo_schema.sql in Supabase SQL Editor, then click Retry Sync.';
-          setSupabaseError(missingMsg);
-          if (!silent) {
-            showToast('warning', missingMsg);
-          }
-        } else {
-          const msg = formatSupabaseError(err);
-          setSupabaseError(msg);
-          if (!silent) {
-            showToast('error', `Sync failed: ${msg}`);
-          }
-        }
-      } finally {
-        setSupabaseLoading(false);
-        setSupabaseSyncing(false);
+      if (inFlightVocabSyncRef.current) {
+        return inFlightVocabSyncRef.current;
       }
+
+      const task = (async () => {
+        setSupabaseSyncing(true);
+        setSupabaseError(null);
+        try {
+          const { parts, lessons } = await fetchSharedCurriculumFromSupabase();
+          setSharedParts(parts);
+          setSharedLessons(lessons);
+          saveCachedSupabaseCurriculum(parts, lessons);
+        } catch (err) {
+          if (isMissingTableError(err)) {
+            const status = await verifySupabaseDatabaseSetup().catch(() => null);
+            if (status) setSupabaseSetupStatus(status);
+            const missingMsg =
+              'Database tables have not been created in Supabase yet. Run supabase/migrations/001_vocabo_schema.sql in Supabase SQL Editor, then click Retry Sync.';
+            setSupabaseError(missingMsg);
+            if (!silent) {
+              showToast('warning', missingMsg);
+            }
+          } else {
+            const msg = formatSupabaseError(err);
+            setSupabaseError(msg);
+            if (!silent) {
+              showToast('error', `Sync failed: ${msg}`);
+            }
+          }
+        } finally {
+          setSupabaseLoading(false);
+          setSupabaseSyncing(false);
+          inFlightVocabSyncRef.current = null;
+        }
+      })();
+
+      inFlightVocabSyncRef.current = task;
+      return task;
     },
     [showToast]
   );
 
-  // Initial Supabase load & Auth listener
+  const refreshSentenceModule = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setSentenceLoading(false);
+      return;
+    }
+    if (inFlightSentenceSyncRef.current) {
+      return inFlightSentenceSyncRef.current;
+    }
+
+    const task = (async () => {
+      try {
+        const result = await fetchSentenceModuleFromSupabase();
+        setSentenceTablesMissing(result.tablesMissing);
+        if (!result.tablesMissing) {
+          setSupabaseSentenceCategories(result.categories);
+          setSupabaseSentenceStructures(result.structures);
+          if (result.categories.length > 0 || result.structures.length > 0) {
+            saveCachedSentenceModule(result.categories, result.structures);
+          }
+        }
+      } catch {
+        // Keep cached or starter fallback gracefully for learners
+      } finally {
+        setSentenceLoading(false);
+        inFlightSentenceSyncRef.current = null;
+      }
+    })();
+
+    inFlightSentenceSyncRef.current = task;
+    return task;
+  }, []);
+
+  // Sync URL hash with current page (preserves direct URLs, cleans auth callback tokens safely)
+  const syncLocationHash = useCallback((page: AppPage, lessonTarget?: string | null) => {
+    if (typeof window === 'undefined') return;
+    if (page === 'auth-callback') return;
+
+    const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+    if (isSupabaseAuthFragment(rawHash) && page === 'reset-password') {
+      return;
+    }
+
+    const targetHash = buildHashForRoute(page, lessonTarget);
+    const hasAuthSearch = Boolean(
+      window.location.search &&
+        (window.location.search.includes('code=') ||
+          window.location.search.includes('token_hash=') ||
+          window.location.search.includes('error='))
+    );
+
+    if (targetHash === '') {
+      if (window.location.hash || window.location.pathname !== '/' || hasAuthSearch) {
+        window.history.replaceState(null, '', '/');
+      }
+      return;
+    }
+    if (window.location.pathname !== '/' || hasAuthSearch || isSupabaseAuthFragment(rawHash)) {
+      window.history.replaceState(null, '', `/${targetHash}`);
+      return;
+    }
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+  }, []);
+
+  const flushCloudProgressNow = useCallback(async (targetUserId: string | null) => {
+    if (!isSupabaseConfigured || !targetUserId) return;
+    if (hydratedCloudUserIdRef.current !== targetUserId) return;
+    if (cloudSyncDebounceRef.current !== null) {
+      window.clearTimeout(cloudSyncDebounceRef.current);
+      cloudSyncDebounceRef.current = null;
+    }
+
+    const snapshot = latestProgressRef.current;
+    const res = await upsertUserCloudProgress(targetUserId, {
+      vocabProgress: snapshot.personal,
+      sentenceProgress: snapshot.sentence,
+      practiceStudioProgress: snapshot.studio,
+    });
+
+    if (res.ok || res.missingTable) {
+      pendingCloudSyncRef.current = false;
+    } else {
+      pendingCloudSyncRef.current = true;
+    }
+  }, []);
+
+  const resetInMemoryProgressState = useCallback(() => {
+    hydratedCloudUserIdRef.current = null;
+    pendingCloudSyncRef.current = false;
+    if (cloudSyncDebounceRef.current !== null) {
+      window.clearTimeout(cloudSyncDebounceRef.current);
+      cloudSyncDebounceRef.current = null;
+    }
+    setPersonalProgress(createDefaultPersonalProgress());
+    setSentenceProgress(createEmptySentenceProgressStore());
+    setPracticeStudioProgress(createEmptyPracticeStudioProgress());
+  }, []);
+
+  const forceExpireRegularSession = useCallback(async () => {
+    if (expiringSessionRef.current) return;
+    expiringSessionRef.current = true;
+    try {
+      const uid = currentUserIdRef.current;
+      if (uid) {
+        await flushCloudProgressNow(uid).catch(() => undefined);
+      }
+      await logoutCurrentUser().catch(() => {
+        clearSessionStartMetadata();
+      });
+      currentUserIdRef.current = null;
+      sessionExpiresAtRef.current = null;
+      resetInMemoryProgressState();
+      setAdminAuth({
+        configured: isSupabaseConfigured,
+        loading: false,
+        userId: null,
+        email: null,
+        isAdmin: false,
+        emailVerified: false,
+        createdAt: null,
+        lastSignInAt: null,
+        error: null,
+      });
+      setPasswordRecoverySession(false);
+      setIntendedDestination(null);
+      clearIntendedDestination();
+      setAuthBanner({ type: 'info', message: SESSION_EXPIRED_MESSAGE });
+      setCurrentPage('login');
+      setPendingLessonTarget(null);
+      syncLocationHash('login');
+      showToast('warning', SESSION_EXPIRED_MESSAGE);
+    } finally {
+      expiringSessionRef.current = false;
+    }
+  }, [flushCloudProgressNow, resetInMemoryProgressState, showToast, syncLocationHash]);
+
+  const checkRegularSessionLifetimeSync = useCallback(async (): Promise<boolean> => {
+    if (!isSupabaseConfigured || !adminAuth.userId || adminAuth.isAdmin) {
+      return true;
+    }
+
+    if (sessionExpiresAtRef.current !== null && Date.now() >= sessionExpiresAtRef.current) {
+      await forceExpireRegularSession();
+      return false;
+    }
+
+    if (supabase) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const session = data.session;
+        if (session?.user?.id === adminAuth.userId) {
+          const check = await validateActiveSessionLifetime({
+            userId: adminAuth.userId,
+            accessToken: session.access_token,
+            lastSignInAt: session.user.last_sign_in_at ?? adminAuth.lastSignInAt,
+          });
+          if (!check.valid && check.expired) {
+            await forceExpireRegularSession();
+            return false;
+          }
+          if (check.expiresAtMs) {
+            sessionExpiresAtRef.current = check.expiresAtMs;
+          }
+        }
+      } catch {
+        // Keep local check if network is temporarily unreachable
+      }
+    }
+
+    return true;
+  }, [
+    adminAuth.isAdmin,
+    adminAuth.lastSignInAt,
+    adminAuth.userId,
+    forceExpireRegularSession,
+  ]);
+
+  // Initial Supabase load, Gmail Callback Resolution, & Race-Safe Auth Listener
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
 
     let mounted = true;
     void refreshFromSupabase(true);
+    void refreshSentenceModule();
 
-    void verifyAdminSession().then((auth) => {
-      if (mounted) setAdminAuth(auth);
-    });
+    const callbackInfo =
+      typeof window !== 'undefined'
+        ? inspectAuthCallbackFromLocation(
+            window.location.pathname,
+            window.location.search,
+            window.location.hash
+          )
+        : null;
 
-    const { data: subscription } = supabase.auth.onAuthStateChange(() => {
-      void verifyAdminSession().then((auth) => {
-        if (mounted) setAdminAuth(auth);
-      });
+    const completeVerifiedCallbackRedirect = (
+      nextAuth: AdminAuthState,
+      providerName?: string | null
+    ) => {
+      if (!mounted || callbackHandledRef.current || !nextAuth.userId) return;
+      callbackHandledRef.current = true;
+      setCallbackError(null);
+      setPasswordRecoverySession(false);
+
+      const dest = resolvePostLoginDestination(loadIntendedDestination(), nextAuth.isAdmin);
+      setIntendedDestination(null);
+      clearIntendedDestination();
+
+      setPendingLessonTarget(dest.lessonTarget ?? null);
+      setCurrentPage(dest.page);
+      syncLocationHash(dest.page, dest.lessonTarget);
+      const isGoogle =
+        providerName === 'google' || Boolean(callbackInfo?.isOAuthCallback && !callbackInfo?.tokenHash);
+      showToast(
+        'success',
+        isGoogle
+          ? 'Signed in with Google! Welcome to Saiful’s Vocab.'
+          : 'Email verified successfully! Welcome to Saiful’s Vocab.'
+      );
+    };
+
+    const resolveAuthAndEnforce = async (event?: string, freshSignIn = false) => {
+      const seq = ++authSeqRef.current;
+      const auth = await verifyAdminSession();
+      if (!mounted || seq !== authSeqRef.current) return;
+
+      let activeProvider: string | null = null;
+
+      if (auth.userId) {
+        currentUserIdRef.current = auth.userId;
+
+        const { data: sessData } = await supabase!.auth.getSession().catch(() => ({
+          data: { session: null },
+        }));
+        if (!mounted || seq !== authSeqRef.current) return;
+
+        const activeSession = sessData.session;
+        activeProvider =
+          typeof activeSession?.user?.app_metadata?.provider === 'string'
+            ? activeSession.user.app_metadata.provider
+            : null;
+
+        // If inside the Google OAuth popup window, hand session back to opener and close cleanly
+        if (
+          isOAuthPopupWindow() &&
+          (callbackInfo?.isCallbackRoute || callbackInfo?.hasAuthParams) &&
+          activeSession?.access_token &&
+          activeSession?.refresh_token
+        ) {
+          callbackHandledRef.current = true;
+          setAdminAuth(auth);
+          notifyOpenerOfOAuthResult({
+            type: 'VOCABO_OAUTH_CALLBACK_RESULT',
+            ok: true,
+            accessToken: activeSession.access_token,
+            refreshToken: activeSession.refresh_token,
+            userId: auth.userId,
+            email: auth.email ?? activeSession.user?.email,
+          });
+          window.setTimeout(() => {
+            if (mounted) {
+              setOAuthPopupCompleted(true);
+            }
+          }, 450);
+          return;
+        }
+
+        if (!auth.isAdmin) {
+          if (freshSignIn && activeSession?.user?.id === auth.userId) {
+            recordOAuthSessionStart({
+              userId: auth.userId,
+              sessionId: extractSessionIdFromJwt(activeSession.access_token),
+            });
+          }
+
+          const check = await validateActiveSessionLifetime({
+            userId: auth.userId,
+            accessToken: activeSession?.access_token,
+            lastSignInAt: activeSession?.user?.last_sign_in_at ?? auth.lastSignInAt,
+          });
+          if (!mounted || seq !== authSeqRef.current) return;
+
+          if (!check.valid && check.expired) {
+            await forceExpireRegularSession();
+            return;
+          }
+          sessionExpiresAtRef.current = check.expiresAtMs ?? null;
+        } else {
+          sessionExpiresAtRef.current = null;
+        }
+      } else {
+        currentUserIdRef.current = null;
+        sessionExpiresAtRef.current = null;
+      }
+
+      setAdminAuth(auth);
+
+      if (
+        auth.userId &&
+        event !== 'PASSWORD_RECOVERY' &&
+        (callbackModeRef.current || callbackInfo?.isSignupConfirmation || callbackInfo?.isCallbackRoute)
+      ) {
+        callbackModeRef.current = false;
+        completeVerifiedCallbackRedirect(auth, activeProvider);
+      }
+    };
+
+    // Handle explicit URL callback errors or token_hash OTP verification immediately
+    if (callbackInfo && (callbackInfo.errorCode || callbackInfo.errorDescription)) {
+      callbackHandledRef.current = true;
+      callbackModeRef.current = false;
+      const msg = formatAuthCallbackErrorMessage(
+        callbackInfo.errorCode,
+        callbackInfo.errorDescription
+      );
+      if (isOAuthPopupWindow()) {
+        const lowerErr = `${callbackInfo.errorCode ?? ''} ${callbackInfo.errorDescription ?? ''}`.toLowerCase();
+        notifyOpenerOfOAuthResult({
+          type: 'VOCABO_OAUTH_CALLBACK_RESULT',
+          ok: false,
+          cancelled:
+            lowerErr.includes('access_denied') ||
+            lowerErr.includes('cancelled') ||
+            lowerErr.includes('canceled'),
+          error: msg,
+        });
+      }
+      setCallbackError(msg);
+      setAuthBanner({ type: 'error', message: msg });
+      setCurrentPage('login');
+      syncLocationHash('login');
+      void resolveAuthAndEnforce('INITIAL_SESSION', false);
+    } else if (callbackInfo?.tokenHash) {
+      void verifyOtpCallbackIfPresent(callbackInfo.tokenHash, callbackInfo.tokenType).then(
+        (res) => {
+          if (!mounted) return;
+          if (!res.ok) {
+            callbackHandledRef.current = true;
+            callbackModeRef.current = false;
+            const errMsg = res.error || 'Email verification failed.';
+            setCallbackError(errMsg);
+            setAuthBanner({ type: 'error', message: errMsg });
+            setCurrentPage('login');
+            syncLocationHash('login');
+            void resolveAuthAndEnforce('INITIAL_SESSION', false);
+          } else {
+            void resolveAuthAndEnforce('SIGNED_IN', true);
+          }
+        }
+      );
+    } else {
+      void resolveAuthAndEnforce(
+        'INITIAL_SESSION',
+        Boolean(callbackInfo && !callbackInfo.isRecovery && (callbackInfo.isCallbackRoute || callbackInfo.hasAuthParams))
+      );
+    }
+
+    // Safety fallback if user opens /auth/callback without valid tokens or verification stalls
+    let callbackFallbackTimer: number | null = null;
+    if (callbackInfo && (callbackInfo.isCallbackRoute || callbackInfo.hasAuthParams) && !callbackInfo.isRecovery && !callbackInfo.errorCode && !callbackInfo.errorDescription) {
+      callbackFallbackTimer = window.setTimeout(() => {
+        if (!mounted || callbackHandledRef.current || currentUserIdRef.current) return;
+        callbackModeRef.current = false;
+        const msg =
+          'We could not complete automatic authentication from this link. Please sign in again.';
+        if (isOAuthPopupWindow()) {
+          notifyOpenerOfOAuthResult({
+            type: 'VOCABO_OAUTH_CALLBACK_RESULT',
+            ok: false,
+            error: msg,
+          });
+        }
+        setCallbackError(msg);
+        setAuthBanner({ type: 'error', message: msg });
+        setCurrentPage('login');
+        syncLocationHash('login');
+      }, 6500);
+    }
+
+    const { data: subscription } = supabase.auth.onAuthStateChange((event) => {
+      if (mounted) {
+        if (event === 'PASSWORD_RECOVERY') {
+          setPasswordRecoverySession(true);
+          setCurrentPage('reset-password');
+        } else if (event === 'SIGNED_OUT' || event === 'USER_UPDATED') {
+          setPasswordRecoverySession(false);
+        }
+      }
+      void resolveAuthAndEnforce(event, event === 'SIGNED_IN' && Boolean(callbackModeRef.current));
     });
 
     return () => {
       mounted = false;
+      if (callbackFallbackTimer !== null) {
+        window.clearTimeout(callbackFallbackTimer);
+      }
       subscription.subscription.unsubscribe();
     };
-  }, [refreshFromSupabase]);
+  }, [
+    forceExpireRegularSession,
+    refreshFromSupabase,
+    refreshSentenceModule,
+    showToast,
+    syncLocationHash,
+  ]);
 
-  // Guard Admin-only pages if user logs out or is not an Admin
+  // Continuous 30-day session enforcement for active regular users (timer + focus/visibility)
   useEffect(() => {
-    if (
-      isSupabaseConfigured &&
-      !adminAuth.loading &&
-      !adminAuth.isAdmin &&
-      (currentPage === 'admin' || currentPage === 'add-lesson' || currentPage === 'edit-lesson')
-    ) {
-      setCurrentPage('dashboard');
+    if (!isSupabaseConfigured || !adminAuth.userId || adminAuth.isAdmin) return;
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void checkRegularSessionLifetimeSync();
+    };
+
+    const intervalId = window.setInterval(() => {
+      void checkRegularSessionLifetimeSync();
+    }, 60_000);
+
+    const handleApiSessionExpired = () => {
+      void forceExpireRegularSession();
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleApiSessionExpired);
+
+    let exactTimerId: number | null = null;
+    if (sessionExpiresAtRef.current !== null) {
+      const remaining = sessionExpiresAtRef.current - Date.now();
+      if (remaining <= 0) {
+        void forceExpireRegularSession();
+      } else if (remaining < 24 * 60 * 60 * 1000) {
+        exactTimerId = window.setTimeout(() => {
+          void forceExpireRegularSession();
+        }, remaining + 50);
+      }
     }
-  }, [adminAuth.loading, adminAuth.isAdmin, currentPage]);
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (exactTimerId !== null) window.clearTimeout(exactTimerId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener(SESSION_EXPIRED_EVENT, handleApiSessionExpired);
+    };
+  }, [
+    adminAuth.isAdmin,
+    adminAuth.userId,
+    checkRegularSessionLifetimeSync,
+    forceExpireRegularSession,
+  ]);
+
+  // Hydrate user-scoped local + cloud learning progress safely without ever overwriting cloud data
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+
+    const uid = adminAuth.userId;
+    if (!uid) {
+      resetInMemoryProgressState();
+      return;
+    }
+
+    let cancelled = false;
+    hydratedCloudUserIdRef.current = null;
+
+    const scopedVocab = loadPersonalProgress(uid);
+    const scopedSentence = loadSentenceProgress(uid);
+    const scopedStudio = loadPracticeStudioProgress(uid);
+
+    setPersonalProgress(scopedVocab);
+    setSentenceProgress(scopedSentence);
+    setPracticeStudioProgress(scopedStudio);
+
+    void fetchUserCloudProgress(uid).then(async (cloudRes) => {
+      if (cancelled || currentUserIdRef.current !== uid) return;
+
+      const currentLocalVocab = latestProgressRef.current.personal;
+      const currentLocalSentence = latestProgressRef.current.sentence;
+      const currentLocalStudio = latestProgressRef.current.studio;
+
+      if (cloudRes.status === 'found') {
+        const mergedVocab = mergePersonalProgress(cloudRes.data.vocabProgress, currentLocalVocab);
+        const mergedSentence = mergeSentenceProgress(
+          cloudRes.data.sentenceProgress,
+          currentLocalSentence
+        );
+        const mergedStudio = mergePracticeStudioProgress(
+          cloudRes.data.practiceStudioProgress,
+          currentLocalStudio
+        );
+
+        savePersonalProgress(mergedVocab, uid);
+        saveSentenceProgress(mergedSentence, uid);
+        savePracticeStudioProgress(mergedStudio, uid);
+
+        setPersonalProgress(mergedVocab);
+        setSentenceProgress(mergedSentence);
+        setPracticeStudioProgress(mergedStudio);
+        hydratedCloudUserIdRef.current = uid;
+
+        // Only push back up if local had meaningful unsynced edits/items
+        const localHadData =
+          hasMeaningfulPersonalProgress(currentLocalVocab) ||
+          hasMeaningfulSentenceProgress(currentLocalSentence) ||
+          hasMeaningfulPracticeStudioProgress(currentLocalStudio);
+
+        if (localHadData) {
+          const pushRes = await upsertUserCloudProgress(uid, {
+            vocabProgress: mergedVocab,
+            sentenceProgress: mergedSentence,
+            practiceStudioProgress: mergedStudio,
+          });
+          pendingCloudSyncRef.current = !pushRes.ok && !pushRes.missingTable;
+        }
+      } else if (cloudRes.status === 'empty') {
+        hydratedCloudUserIdRef.current = uid;
+        const localHadData =
+          hasMeaningfulPersonalProgress(currentLocalVocab) ||
+          hasMeaningfulSentenceProgress(currentLocalSentence) ||
+          hasMeaningfulPracticeStudioProgress(currentLocalStudio);
+
+        if (localHadData) {
+          const pushRes = await upsertUserCloudProgress(uid, {
+            vocabProgress: currentLocalVocab,
+            sentenceProgress: currentLocalSentence,
+            practiceStudioProgress: currentLocalStudio,
+          });
+          pendingCloudSyncRef.current = !pushRes.ok && !pushRes.missingTable;
+        }
+      } else if (cloudRes.status === 'missing_table') {
+        hydratedCloudUserIdRef.current = uid;
+        pendingCloudSyncRef.current = false;
+      } else {
+        // Transient network error: keep local progress intact and do NOT overwrite cloud with empty state
+        hydratedCloudUserIdRef.current = uid;
+        pendingCloudSyncRef.current = true;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [adminAuth.userId, resetInMemoryProgressState]);
+
+  // Debounced cloud sync whenever hydrated user progress changes + flush on pagehide/online
+  useEffect(() => {
+    if (!isSupabaseConfigured || !adminAuth.userId) return;
+    if (hydratedCloudUserIdRef.current !== adminAuth.userId) return;
+
+    pendingCloudSyncRef.current = true;
+    if (cloudSyncDebounceRef.current !== null) {
+      window.clearTimeout(cloudSyncDebounceRef.current);
+    }
+    const uid = adminAuth.userId;
+    cloudSyncDebounceRef.current = window.setTimeout(() => {
+      cloudSyncDebounceRef.current = null;
+      void flushCloudProgressNow(uid);
+    }, 600);
+
+    return () => {
+      if (cloudSyncDebounceRef.current !== null) {
+        window.clearTimeout(cloudSyncDebounceRef.current);
+        cloudSyncDebounceRef.current = null;
+      }
+    };
+  }, [
+    adminAuth.userId,
+    flushCloudProgressNow,
+    personalProgress,
+    practiceStudioProgress,
+    sentenceProgress,
+  ]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !adminAuth.userId) return;
+    const uid = adminAuth.userId;
+
+    const handleVisibilityHide = () => {
+      if (document.visibilityState === 'hidden' && pendingCloudSyncRef.current) {
+        void flushCloudProgressNow(uid);
+      }
+    };
+    const handlePageHide = () => {
+      if (pendingCloudSyncRef.current) {
+        void flushCloudProgressNow(uid);
+      }
+    };
+    const handleOnline = () => {
+      if (pendingCloudSyncRef.current) {
+        void flushCloudProgressNow(uid);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityHide);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityHide);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [adminAuth.userId, flushCloudProgressNow]);
+
+  // Resolve pending lesson route on initial load / browser refresh
+  useEffect(() => {
+    if (currentPage !== 'lesson-detail') return;
+    if (activeLessonId && effectiveLessons.some((l) => l.id === activeLessonId)) {
+      return;
+    }
+    if (pendingLessonTarget && effectiveLessons.length > 0) {
+      const matched =
+        effectiveLessons.find((l) => l.lessonCode === pendingLessonTarget) ??
+        effectiveLessons.find((l) => l.id === pendingLessonTarget);
+      if (matched) {
+        setActiveLessonId(matched.id);
+        setPendingLessonTarget(null);
+        return;
+      }
+    }
+    if (!supabaseLoading && effectiveLessons.length > 0 && !activeLessonId) {
+      setPendingLessonTarget(null);
+      setCurrentPage('parts-lessons');
+      syncLocationHash('parts-lessons');
+    }
+  }, [activeLessonId, currentPage, effectiveLessons, pendingLessonTarget, supabaseLoading, syncLocationHash]);
+
+  // Listen for browser back/forward navigation
+  useEffect(() => {
+    const handleHashChange = () => {
+      const parsed = parseRouteFromLocation();
+      setCurrentPage(parsed.page);
+      if (parsed.page === 'lesson-detail' && parsed.lessonTarget) {
+        setPendingLessonTarget(parsed.lessonTarget);
+      } else {
+        setPendingLessonTarget(null);
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
+  // Centralized Route Access Decision (prevents protected UI from ever flashing before auth completes)
+  const routeAccess = useMemo(
+    () =>
+      resolveRouteAccess({
+        page: currentPage,
+        lessonTarget: pendingLessonTarget,
+        authLoading: adminAuth.loading,
+        isAuthenticated: Boolean(adminAuth.userId),
+        isAdmin: adminAuth.isAdmin,
+        passwordRecoverySession,
+        intendedDestination: intendedDestination ?? loadIntendedDestination(),
+      }),
+    [
+      currentPage,
+      pendingLessonTarget,
+      adminAuth.loading,
+      adminAuth.userId,
+      adminAuth.isAdmin,
+      passwordRecoverySession,
+      intendedDestination,
+    ]
+  );
+
+  // Centralized Global Route Guard Effect
+  useEffect(() => {
+    if (routeAccess.decision !== 'redirect') return;
+
+    if (routeAccess.rememberIntendedTarget) {
+      const nextIntended: IntendedDestination = {
+        page: currentPage,
+        ...(currentPage === 'lesson-detail' && pendingLessonTarget
+          ? { lessonTarget: pendingLessonTarget }
+          : {}),
+      };
+      setIntendedDestination(nextIntended);
+      saveIntendedDestination(nextIntended);
+    }
+
+    if (routeAccess.reason === 'already_authenticated') {
+      setIntendedDestination(null);
+      clearIntendedDestination();
+    }
+
+    if (routeAccess.reason === 'admin_required') {
+      showToast('error', 'Access denied: Administrator privileges are required.');
+    }
+
+    if (routeAccess.targetPage === 'lesson-detail' && routeAccess.targetLesson) {
+      const matched =
+        effectiveLessons.find((l) => l.lessonCode === routeAccess.targetLesson) ??
+        effectiveLessons.find((l) => l.id === routeAccess.targetLesson);
+      if (matched) {
+        setActiveLessonId(matched.id);
+        setPendingLessonTarget(null);
+      } else {
+        setPendingLessonTarget(routeAccess.targetLesson);
+      }
+    } else {
+      setPendingLessonTarget(null);
+    }
+
+    setCurrentPage(routeAccess.targetPage);
+    syncLocationHash(routeAccess.targetPage, routeAccess.targetLesson);
+  }, [
+    routeAccess,
+    currentPage,
+    effectiveLessons,
+    pendingLessonTarget,
+    showToast,
+    syncLocationHash,
+  ]);
 
   const handleCopy = useCallback(
     async (text: string, label: string) => {
@@ -305,14 +1367,47 @@ export default function App() {
   const navigate = useCallback(
     (page: AppPage) => {
       if (
-        isSupabaseConfigured &&
-        !adminAuth.isAdmin &&
-        (page === 'admin' || page === 'add-lesson' || page === 'edit-lesson')
+        (page === 'login' || page === 'register') &&
+        currentPage !== 'login' &&
+        currentPage !== 'register' &&
+        currentPage !== 'auth-callback'
       ) {
-        setAdminLoginOpen(true);
-        return;
+        setIntendedDestination(null);
+        clearIntendedDestination();
       }
+
+      if (!isPublicRoute(page)) {
+        if (
+          adminAuth.userId &&
+          !adminAuth.isAdmin &&
+          sessionExpiresAtRef.current !== null &&
+          Date.now() >= sessionExpiresAtRef.current
+        ) {
+          void forceExpireRegularSession();
+          return;
+        }
+        if (!adminAuth.userId) {
+          const nextIntended: IntendedDestination = { page };
+          setIntendedDestination(nextIntended);
+          saveIntendedDestination(nextIntended);
+          setCurrentPage('login');
+          setPendingLessonTarget(null);
+          syncLocationHash('login');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+        if (isAdminOnlyRoute(page) && !adminAuth.isAdmin) {
+          showToast('error', 'Access denied: Administrator privileges are required.');
+          return;
+        }
+        if (adminAuth.userId && !adminAuth.isAdmin) {
+          void checkRegularSessionLifetimeSync();
+        }
+      }
+
       setCurrentPage(page);
+      setPendingLessonTarget(null);
+      syncLocationHash(page);
       if (page !== 'reading') {
         setReadingFocusMode(false);
       }
@@ -322,20 +1417,84 @@ export default function App() {
       if (page !== 'add-lesson') {
         setPreferredPartNumber(undefined);
       }
+      if (page !== 'admin') {
+        setAdminInitialTab(undefined);
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [adminAuth.isAdmin]
+    [
+      adminAuth.isAdmin,
+      adminAuth.userId,
+      checkRegularSessionLifetimeSync,
+      currentPage,
+      forceExpireRegularSession,
+      showToast,
+      syncLocationHash,
+    ]
   );
+
+  const openAdminSentenceStructures = useCallback(() => {
+    if (!adminAuth.userId) {
+      const nextIntended: IntendedDestination = { page: 'admin' };
+      setIntendedDestination(nextIntended);
+      saveIntendedDestination(nextIntended);
+      setCurrentPage('login');
+      setPendingLessonTarget(null);
+      syncLocationHash('login');
+      return;
+    }
+    if (!adminAuth.isAdmin) {
+      showToast('error', 'Access denied: Administrator privileges are required.');
+      return;
+    }
+    setAdminInitialTab('sentence-structures');
+    setCurrentPage('admin');
+    setPendingLessonTarget(null);
+    syncLocationHash('admin');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [adminAuth.isAdmin, adminAuth.userId, showToast, syncLocationHash]);
 
   const openLesson = useCallback(
     (lessonId: string) => {
+      const targetLessonObj = isSupabaseConfigured
+        ? sharedLessons.find((l) => l.id === lessonId)
+        : localStore.lessons.find((l) => l.id === lessonId);
+      const lessonSlug = targetLessonObj ? targetLessonObj.lessonCode || targetLessonObj.id : lessonId;
+
+      if (
+        adminAuth.userId &&
+        !adminAuth.isAdmin &&
+        sessionExpiresAtRef.current !== null &&
+        Date.now() >= sessionExpiresAtRef.current
+      ) {
+        void forceExpireRegularSession();
+        return;
+      }
+
+      if (!adminAuth.userId) {
+        const nextIntended: IntendedDestination = {
+          page: 'lesson-detail',
+          lessonTarget: lessonSlug,
+        };
+        setIntendedDestination(nextIntended);
+        saveIntendedDestination(nextIntended);
+        setCurrentPage('login');
+        setPendingLessonTarget(null);
+        syncLocationHash('login');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (!adminAuth.isAdmin) {
+        void checkRegularSessionLifetimeSync();
+      }
+
       const now = new Date().toISOString();
       if (isSupabaseConfigured) {
-        const target = sharedLessons.find((l) => l.id === lessonId);
-        if (target) {
+        if (targetLessonObj) {
           setPersonalProgress((prev) => {
             const nextMap = { ...prev.lessonProgressByKey };
-            for (const key of getLessonProgressKeys(target)) {
+            for (const key of getLessonProgressKeys(targetLessonObj)) {
               const existing = nextMap[key] ?? { completed: false };
               nextMap[key] = { ...existing, lastStudiedAt: now };
             }
@@ -350,12 +1509,22 @@ export default function App() {
           ),
         }));
       }
+      setPendingLessonTarget(null);
       setActiveLessonId(lessonId);
       setReadingFocusMode(false);
       setCurrentPage('lesson-detail');
+      syncLocationHash('lesson-detail', lessonSlug);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [sharedLessons]
+    [
+      adminAuth.isAdmin,
+      adminAuth.userId,
+      checkRegularSessionLifetimeSync,
+      forceExpireRegularSession,
+      localStore.lessons,
+      sharedLessons,
+      syncLocationHash,
+    ]
   );
 
   const handleToggleTheme = useCallback(() => {
@@ -398,38 +1567,177 @@ export default function App() {
 
   const handleAdminLogin = useCallback(
     async (email: string, password: string) => {
+      if (currentUserIdRef.current) {
+        await flushCloudProgressNow(currentUserIdRef.current).catch(() => undefined);
+      }
       const nextAuth = await signInAdmin(email, password);
+      currentUserIdRef.current = nextAuth.userId;
+      sessionExpiresAtRef.current = null;
+      setAuthBanner(null);
       setAdminAuth(nextAuth);
+      setIntendedDestination(null);
+      clearIntendedDestination();
       await refreshFromSupabase(true);
       setCurrentPage('admin');
+      syncLocationHash('admin');
       showToast('success', `Signed in as Admin (${nextAuth.email}).`);
     },
-    [refreshFromSupabase, showToast]
+    [flushCloudProgressNow, refreshFromSupabase, showToast, syncLocationHash]
   );
 
   const handleAdminSignOut = useCallback(async () => {
     try {
-      await signOutAdmin();
+      await flushCloudProgressNow(currentUserIdRef.current).catch(() => undefined);
+      await signOutAdmin().catch(() => undefined);
+      showToast('info', 'Signed out from Admin session.');
+    } finally {
+      currentUserIdRef.current = null;
+      sessionExpiresAtRef.current = null;
+      resetInMemoryProgressState();
       setAdminAuth({
         configured: isSupabaseConfigured,
         loading: false,
         userId: null,
         email: null,
         isAdmin: false,
+        emailVerified: false,
+        createdAt: null,
+        lastSignInAt: null,
         error: null,
       });
-      if (
-        currentPage === 'admin' ||
-        currentPage === 'add-lesson' ||
-        currentPage === 'edit-lesson'
-      ) {
-        setCurrentPage('dashboard');
+      setPasswordRecoverySession(false);
+      setIntendedDestination(null);
+      clearIntendedDestination();
+      if (!isPublicRoute(currentPage)) {
+        setCurrentPage('landing');
+        syncLocationHash('landing');
       }
-      showToast('info', 'Signed out from Admin session.');
-    } catch (err) {
-      showToast('error', formatSupabaseError(err));
     }
-  }, [currentPage, showToast]);
+  }, [currentPage, flushCloudProgressNow, resetInMemoryProgressState, showToast, syncLocationHash]);
+
+  const navigateToResolvedPostLogin = useCallback(
+    (nextAuth: AdminAuthState) => {
+      const dest = resolvePostLoginDestination(
+        intendedDestination ?? loadIntendedDestination(),
+        nextAuth.isAdmin
+      );
+      setIntendedDestination(null);
+      clearIntendedDestination();
+
+      if (dest.page === 'lesson-detail' && dest.lessonTarget) {
+        const matched =
+          effectiveLessons.find((l) => l.lessonCode === dest.lessonTarget) ??
+          effectiveLessons.find((l) => l.id === dest.lessonTarget);
+        if (matched) {
+          setActiveLessonId(matched.id);
+          setPendingLessonTarget(null);
+        } else {
+          setPendingLessonTarget(dest.lessonTarget);
+        }
+        setCurrentPage('lesson-detail');
+        syncLocationHash('lesson-detail', dest.lessonTarget);
+        return;
+      }
+
+      setPendingLessonTarget(null);
+      setCurrentPage(dest.page);
+      syncLocationHash(dest.page);
+    },
+    [effectiveLessons, intendedDestination, syncLocationHash]
+  );
+
+  const handleUserLoginSuccess = useCallback(async () => {
+    const nextAuth = await verifyAdminSession();
+    currentUserIdRef.current = nextAuth.userId;
+    if (nextAuth.userId && !nextAuth.isAdmin) {
+      const meta = readSessionStartMetadata();
+      const startedAt =
+        meta && meta.userId === nextAuth.userId ? meta.startedAtMs : Date.now();
+      const check = evaluateSessionLifetime({ startedAtMs: startedAt });
+      sessionExpiresAtRef.current = check.expiresAtMs;
+    } else {
+      sessionExpiresAtRef.current = null;
+    }
+    setAuthBanner(null);
+    setAdminAuth(nextAuth);
+    setPasswordRecoverySession(false);
+    navigateToResolvedPostLogin(nextAuth);
+    showToast(
+      'success',
+      nextAuth.email ? `Signed in as ${nextAuth.email}.` : 'Signed in successfully.'
+    );
+  }, [navigateToResolvedPostLogin, showToast]);
+
+  const handleRegisterSignedIn = useCallback(async () => {
+    const nextAuth = await verifyAdminSession();
+    currentUserIdRef.current = nextAuth.userId;
+    if (nextAuth.userId && !nextAuth.isAdmin) {
+      const meta = readSessionStartMetadata();
+      const startedAt =
+        meta && meta.userId === nextAuth.userId ? meta.startedAtMs : Date.now();
+      sessionExpiresAtRef.current = evaluateSessionLifetime({ startedAtMs: startedAt }).expiresAtMs;
+    } else {
+      sessionExpiresAtRef.current = null;
+    }
+    setAuthBanner(null);
+    setAdminAuth(nextAuth);
+    setPasswordRecoverySession(false);
+    navigateToResolvedPostLogin(nextAuth);
+    showToast('success', 'Account ready and signed in!');
+  }, [navigateToResolvedPostLogin, showToast]);
+
+  const handlePasswordUpdated = useCallback(async () => {
+    await logoutCurrentUser().catch(() => undefined);
+    currentUserIdRef.current = null;
+    sessionExpiresAtRef.current = null;
+    resetInMemoryProgressState();
+    setPasswordRecoverySession(false);
+    setAdminAuth({
+      configured: isSupabaseConfigured,
+      loading: false,
+      userId: null,
+      email: null,
+      isAdmin: false,
+      emailVerified: false,
+      createdAt: null,
+      lastSignInAt: null,
+      error: null,
+    });
+    setAuthBanner({
+      type: 'success',
+      message: 'Password updated successfully. Please sign in with your new password.',
+    });
+    showToast('success', 'Password updated successfully.');
+  }, [resetInMemoryProgressState, showToast]);
+
+  const handleUserSignOut = useCallback(async () => {
+    try {
+      await flushCloudProgressNow(currentUserIdRef.current).catch(() => undefined);
+      await logoutCurrentUser().catch(() => undefined);
+      showToast('info', 'Logged out successfully.');
+    } finally {
+      currentUserIdRef.current = null;
+      sessionExpiresAtRef.current = null;
+      resetInMemoryProgressState();
+      setAdminAuth({
+        configured: isSupabaseConfigured,
+        loading: false,
+        userId: null,
+        email: null,
+        isAdmin: false,
+        emailVerified: false,
+        createdAt: null,
+        lastSignInAt: null,
+        error: null,
+      });
+      setPasswordRecoverySession(false);
+      setAuthBanner(null);
+      setIntendedDestination(null);
+      clearIntendedDestination();
+      setCurrentPage('landing');
+      syncLocationHash('landing');
+    }
+  }, [flushCloudProgressNow, resetInMemoryProgressState, showToast, syncLocationHash]);
 
   const handleSaveLesson = useCallback(
     async (lesson: Lesson, isEdit: boolean) => {
@@ -448,6 +1756,7 @@ export default function App() {
           setActiveLessonId(saved.id);
           setPreferredPartNumber(undefined);
           setCurrentPage('lesson-detail');
+          syncLocationHash('lesson-detail', saved.lessonCode || saved.id);
           showToast(
             'success',
             isEdit
@@ -475,6 +1784,7 @@ export default function App() {
       setActiveLessonId(lesson.id);
       setPreferredPartNumber(undefined);
       setCurrentPage('lesson-detail');
+      syncLocationHash('lesson-detail', lesson.lessonCode || lesson.id);
       showToast(
         'success',
         isEdit
@@ -482,7 +1792,7 @@ export default function App() {
           : `Lesson ${lesson.lessonCode} saved to Part ${lesson.partNumber}!`
       );
     },
-    [adminAuth.isAdmin, refreshFromSupabase, savingLesson, showToast]
+    [adminAuth.isAdmin, refreshFromSupabase, savingLesson, showToast, syncLocationHash]
   );
 
   const handleConfirmDeleteLesson = useCallback(async () => {
@@ -502,6 +1812,7 @@ export default function App() {
         if (activeLessonId === deletedId) {
           setActiveLessonId(null);
           setCurrentPage('parts-lessons');
+          syncLocationHash('parts-lessons');
         }
         showToast('info', `Lesson ${deletedCode} deleted from Supabase.`);
       } catch (err) {
@@ -519,9 +1830,10 @@ export default function App() {
     if (activeLessonId === deletedId) {
       setActiveLessonId(null);
       setCurrentPage('parts-lessons');
+      syncLocationHash('parts-lessons');
     }
     showToast('info', `Lesson ${deletedCode} deleted.`);
-  }, [activeLessonId, adminAuth.isAdmin, lessonToDelete, refreshFromSupabase, showToast]);
+  }, [activeLessonId, adminAuth.isAdmin, lessonToDelete, refreshFromSupabase, showToast, syncLocationHash]);
 
   // Personal learning handlers (always stay private on the visitor's browser)
   const handleToggleLessonComplete = useCallback(
@@ -898,9 +2210,24 @@ export default function App() {
 
   const handleConfirmDeleteAll = useCallback(() => {
     if (isSupabaseConfigured) {
-      setPersonalProgress(clearPersonalProgress());
+      const uid = adminAuth.userId;
+      const clearedVocab = clearPersonalProgress(uid);
+      const clearedSentence = createEmptySentenceProgressStore();
+      const clearedStudio = createEmptyPracticeStudioProgress();
+      saveSentenceProgress(clearedSentence, uid);
+      savePracticeStudioProgress(clearedStudio, uid);
+      setPersonalProgress(clearedVocab);
+      setSentenceProgress(clearedSentence);
+      setPracticeStudioProgress(clearedStudio);
+      if (uid) {
+        void upsertUserCloudProgress(uid, {
+          vocabProgress: clearedVocab,
+          sentenceProgress: clearedSentence,
+          practiceStudioProgress: clearedStudio,
+        });
+      }
       setConfirmDeleteAllOpen(false);
-      showToast('info', 'Personal progress on this browser has been reset.');
+      showToast('info', 'Personal progress has been reset.');
       return;
     }
 
@@ -912,8 +2239,9 @@ export default function App() {
     setConfirmDeleteAllOpen(false);
     setActiveLessonId(null);
     setCurrentPage('dashboard');
+    syncLocationHash('dashboard');
     showToast('info', 'All lessons and learning progress have been cleared.');
-  }, [showToast]);
+  }, [adminAuth.userId, showToast, syncLocationHash]);
 
   // Admin Dashboard CRUD callbacks
   const handleAdminSavePart = useCallback(
@@ -1025,6 +2353,312 @@ export default function App() {
     [refreshFromSupabase, showToast]
   );
 
+  const handleAdminSaveApprovedAiWords = useCallback(
+    async (destination: AiSaveDestination, words: VocabWord[], supplement?: AiLessonSupplement) => {
+      try {
+        const result = await saveApprovedAiWordsToSupabase(destination, words, supplement);
+        await refreshFromSupabase(true);
+        showToast(
+          'success',
+          `Saved ${result.savedCount} approved words to Part ${result.partNumber} · Lesson ${result.lessonCode}.`
+        );
+        return result;
+      } catch (err) {
+        showToast('error', `Failed saving generated words: ${formatSupabaseError(err)}`);
+        throw err;
+      }
+    },
+    [refreshFromSupabase, showToast]
+  );
+
+  const handleSelectStructureForTracking = useCallback((structureId: string) => {
+    setSentenceProgress((prev) => ({
+      ...prev,
+      lastViewedStructureId: structureId,
+    }));
+  }, []);
+
+  const handleUpdateStructureStatus = useCallback(
+    (structureId: string, status: StructureLearningStatus) => {
+      setSentenceProgress((prev) => updateStructureStatus(prev, structureId, status));
+      if (status === 'completed') {
+        showToast('success', 'Marked structure as completed.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleToggleStructureFavorite = useCallback((structureId: string) => {
+    setSentenceProgress((prev) => toggleStructureFavorite(prev, structureId));
+  }, []);
+
+  const handleRecordStructurePracticeAttempt = useCallback(
+    (structureId: string, isCorrect: boolean) => {
+      setSentenceProgress((prev) => recordStructurePracticeAttempt(prev, structureId, isCorrect));
+    },
+    []
+  );
+
+  const handleCompletePracticeSession = useCallback(
+    (session: PracticeSessionRecord, attempts: PracticeQuestionAttempt[]) => {
+      setPracticeStudioProgress((prev) => recordPracticeSessionResult(prev, session, attempts));
+
+      // Update sentence structure attempt accuracy for any structure exercises in the session
+      const structAttempts = attempts.filter((a) => a.question.domain === 'sentence-structures');
+      if (structAttempts.length > 0) {
+        setSentenceProgress((prev) => {
+          let next = prev;
+          for (const att of structAttempts) {
+            next = recordStructurePracticeAttempt(
+              next,
+              att.question.sourceId,
+              att.firstAttemptCorrect
+            );
+          }
+          return next;
+        });
+      }
+
+      // Update vocabulary spaced-repetition stats & unified activity streak
+      const vocabOutcomeByWordId = new Map<string, boolean>();
+      for (const att of attempts) {
+        if (att.question.domain !== 'vocabulary') continue;
+        const prev = vocabOutcomeByWordId.get(att.question.sourceId);
+        vocabOutcomeByWordId.set(
+          att.question.sourceId,
+          prev === undefined ? att.firstAttemptCorrect : prev && att.firstAttemptCorrect
+        );
+      }
+
+      const activityDelta = Math.max(1, session.questionCount);
+      if (isSupabaseConfigured) {
+        setPersonalProgress((prev) => {
+          const nextMap = { ...prev.wordProgressByKey };
+          for (const l of effectiveLessons) {
+            for (const w of l.words) {
+              const correct = vocabOutcomeByWordId.get(w.id);
+              if (correct === undefined) continue;
+              const updatedWord = computeNextWordReviewState(w, correct ? 'known' : 'difficult');
+              for (const key of getWordProgressKeys(l, updatedWord)) {
+                nextMap[key] = {
+                  isFavorite: updatedWord.isFavorite,
+                  revisionStatus: updatedWord.revisionStatus,
+                  reviewCount: updatedWord.reviewCount,
+                  correctCount: updatedWord.correctCount,
+                  incorrectCount: updatedWord.incorrectCount,
+                  difficultCount: updatedWord.difficultCount,
+                  easeIntervalDays: updatedWord.easeIntervalDays,
+                  lastReviewedAt: updatedWord.lastReviewedAt,
+                  nextReviewAt: updatedWord.nextReviewAt,
+                };
+              }
+            }
+          }
+          return {
+            ...prev,
+            wordProgressByKey: nextMap,
+            activity: recordActivityDay(prev.activity, activityDelta),
+          };
+        });
+      } else {
+        setLocalStore((prev) => ({
+          ...prev,
+          lessons: prev.lessons.map((l) => ({
+            ...l,
+            words: l.words.map((w) => {
+              const correct = vocabOutcomeByWordId.get(w.id);
+              if (correct === undefined) return w;
+              return computeNextWordReviewState(w, correct ? 'known' : 'difficult');
+            }),
+          })),
+          activity: recordActivityDay(prev.activity, activityDelta),
+        }));
+      }
+
+      showToast('success', `Practice session saved (${session.accuracy}% accuracy).`);
+    },
+    [effectiveLessons, showToast]
+  );
+
+  const handleVerifySentenceSetup = useCallback(async () => {
+    if (!isSupabaseConfigured) return null;
+    try {
+      const status = await verifySentenceTablesSetup();
+      setSentenceSetupStatus(status);
+      setSentenceTablesMissing(!status.ready);
+      showToast(status.ready ? 'success' : 'warning', status.summary);
+      return status;
+    } catch (err) {
+      showToast('error', `Verification failed: ${formatSupabaseError(err)}`);
+      return null;
+    }
+  }, [showToast]);
+
+  const handleSeedStarterStructures = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setLocalSentenceCategories(STARTER_SENTENCE_CATEGORIES);
+      setLocalSentenceStructures(STARTER_SENTENCE_STRUCTURES);
+      showToast('success', 'Starter categories and sentence patterns loaded.');
+      return;
+    }
+    try {
+      const res = await seedStarterSentenceStructures();
+      await refreshSentenceModule();
+      showToast(
+        'success',
+        `Seeded ${res.categoriesSeeded} categories and ${res.structuresSeeded} sentence structures.`
+      );
+    } catch (err) {
+      showToast('error', `Failed seeding structures: ${formatSupabaseError(err)}`);
+      throw err;
+    }
+  }, [refreshSentenceModule, showToast]);
+
+  const handleSaveSentenceCategory = useCallback(
+    async (input: {
+      id?: string;
+      slug?: string;
+      name: string;
+      banglaName: string;
+      description: string;
+      displayOrder: number;
+      isPublished?: boolean;
+    }) => {
+      if (!isSupabaseConfigured) {
+        const slug =
+          input.slug?.trim() ||
+          input.name
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '') ||
+          `cat-${Date.now()}`;
+        const saved: SentenceStructureCategory = {
+          id: input.id || `cat_${Date.now()}`,
+          slug,
+          name: input.name.trim(),
+          banglaName: input.banglaName.trim(),
+          description: input.description.trim(),
+          displayOrder: input.displayOrder,
+          isPublished: input.isPublished ?? true,
+        };
+        setLocalSentenceCategories((prev) => {
+          const exists = prev.some((c) => c.id === saved.id);
+          return (exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved]).sort(
+            (a, b) => a.displayOrder - b.displayOrder
+          );
+        });
+        showToast('success', `Category "${saved.name}" saved.`);
+        return;
+      }
+
+      try {
+        const saved = await upsertSentenceCategory(input);
+        await refreshSentenceModule();
+        showToast('success', `Category "${saved.name}" saved to Supabase.`);
+      } catch (err) {
+        showToast('error', `Failed saving category: ${formatSupabaseError(err)}`);
+        throw err;
+      }
+    },
+    [refreshSentenceModule, showToast]
+  );
+
+  const handleDeleteSentenceCategory = useCallback(
+    async (categoryId: string) => {
+      if (!isSupabaseConfigured) {
+        setLocalSentenceCategories((prev) => prev.filter((c) => c.id !== categoryId));
+        setLocalSentenceStructures((prev) => prev.filter((s) => s.categoryId !== categoryId));
+        showToast('info', 'Category deleted.');
+        return;
+      }
+
+      try {
+        await deleteSentenceCategory(categoryId);
+        await refreshSentenceModule();
+        showToast('info', 'Category deleted from Supabase.');
+      } catch (err) {
+        showToast('error', `Failed deleting category: ${formatSupabaseError(err)}`);
+        throw err;
+      }
+    },
+    [refreshSentenceModule, showToast]
+  );
+
+  const handleSaveSentenceStructure = useCallback(
+    async (structure: SentenceStructure) => {
+      if (!isSupabaseConfigured) {
+        setLocalSentenceStructures((prev) => {
+          const exists = prev.some((s) => s.id === structure.id);
+          return (
+            exists
+              ? prev.map((s) => (s.id === structure.id ? structure : s))
+              : [...prev, structure]
+          ).sort((a, b) => a.structureNumber - b.structureNumber);
+        });
+        showToast('success', `Structure "${structure.title}" saved.`);
+        return;
+      }
+
+      try {
+        const saved = await saveSentenceStructure(structure);
+        await refreshSentenceModule();
+        showToast('success', `Structure "${saved.title}" saved to Supabase.`);
+      } catch (err) {
+        showToast('error', `Failed saving structure: ${formatSupabaseError(err)}`);
+        throw err;
+      }
+    },
+    [refreshSentenceModule, showToast]
+  );
+
+  const handleDeleteSentenceStructure = useCallback(
+    async (structureId: string) => {
+      if (!isSupabaseConfigured) {
+        setLocalSentenceStructures((prev) => prev.filter((s) => s.id !== structureId));
+        showToast('info', 'Structure deleted.');
+        return;
+      }
+
+      try {
+        await deleteSentenceStructure(structureId);
+        await refreshSentenceModule();
+        showToast('info', 'Structure deleted from Supabase.');
+      } catch (err) {
+        showToast('error', `Failed deleting structure: ${formatSupabaseError(err)}`);
+        throw err;
+      }
+    },
+    [refreshSentenceModule, showToast]
+  );
+
+  // Effective Sentence Structures data for learners (falls back cleanly to starter patterns until DB tables are seeded)
+  const effectiveSentenceCategories = useMemo(() => {
+    if (!isSupabaseConfigured) return localSentenceCategories;
+    if (sentenceTablesMissing || supabaseSentenceCategories.length === 0) {
+      return STARTER_SENTENCE_CATEGORIES;
+    }
+    return supabaseSentenceCategories.filter((c) => c.isPublished || adminAuth.isAdmin);
+  }, [
+    adminAuth.isAdmin,
+    localSentenceCategories,
+    sentenceTablesMissing,
+    supabaseSentenceCategories,
+  ]);
+
+  const effectiveSentenceStructures = useMemo(() => {
+    if (!isSupabaseConfigured) return localSentenceStructures;
+    if (sentenceTablesMissing || supabaseSentenceStructures.length === 0) {
+      return STARTER_SENTENCE_STRUCTURES;
+    }
+    return supabaseSentenceStructures.filter((s) => s.isPublished || adminAuth.isAdmin);
+  }, [
+    adminAuth.isAdmin,
+    localSentenceStructures,
+    sentenceTablesMissing,
+    supabaseSentenceStructures,
+  ]);
+
   // Derived counts for sidebar badges
   const sidebarCounts = useMemo(() => {
     const parts = groupLessonsIntoParts(
@@ -1046,15 +2680,51 @@ export default function App() {
       parts: parts.length,
       lessons: effectiveLessons.length,
       words,
+      structures: effectiveSentenceStructures.length,
       favorites,
       dueRevision,
     };
-  }, [effectiveLessons, effectiveSettings.lessonsPerPart, sharedParts]);
+  }, [
+    effectiveLessons,
+    effectiveSentenceStructures.length,
+    effectiveSettings.lessonsPerPart,
+    sharedParts,
+  ]);
 
   const activeLesson = useMemo(
     () => effectiveLessons.find((l) => l.id === activeLessonId) ?? null,
     [effectiveLessons, activeLessonId]
   );
+
+  // Lazy-fetch rawInput only when opening the Admin editor for a lesson
+  useEffect(() => {
+    if (
+      currentPage !== 'edit-lesson' ||
+      !activeLessonId ||
+      !isSupabaseConfigured ||
+      !canManageContent
+    ) {
+      setEditingLessonRawInput(undefined);
+      return;
+    }
+    if (activeLesson?.rawInput !== undefined) {
+      setEditingLessonRawInput(activeLesson.rawInput);
+      return;
+    }
+    let cancelled = false;
+    void fetchLessonRawInputFromSupabase(activeLessonId)
+      .then((raw) => {
+        if (!cancelled) {
+          setEditingLessonRawInput(raw ?? '');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setEditingLessonRawInput('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLesson?.rawInput, activeLessonId, canManageContent, currentPage]);
 
   const adjacentLessons = useMemo(
     () =>
@@ -1067,8 +2737,150 @@ export default function App() {
   const emptyActionFallback = () =>
     navigate(canManageContent ? 'add-lesson' : 'parts-lessons');
 
+  if (currentPage === 'landing') {
+    return (
+      <>
+        <LandingView
+          lessons={effectiveLessons}
+          partRecords={isSupabaseConfigured ? sharedParts : []}
+          lessonsPerPart={effectiveSettings.lessonsPerPart}
+          theme={effectiveSettings.theme}
+          isAdmin={adminAuth.isAdmin}
+          adminEmail={adminAuth.email}
+          isAuthenticated={Boolean(adminAuth.userId)}
+          userEmail={adminAuth.email}
+          isLoadingData={isSupabaseConfigured && supabaseLoading && effectiveLessons.length === 0}
+          onToggleTheme={handleToggleTheme}
+          onNavigate={navigate}
+          onOpenLesson={openLesson}
+          onOpenAdminLogin={() => setAdminLoginOpen(true)}
+          onSignOutAdmin={() => void handleAdminSignOut()}
+          onSignOutUser={() => void handleUserSignOut()}
+        />
+
+        <AdminLoginModal
+          open={adminLoginOpen}
+          configured={isSupabaseConfigured}
+          configError={supabaseConfigError}
+          onClose={() => setAdminLoginOpen(false)}
+          onLogin={handleAdminLogin}
+        />
+
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  if (
+    currentPage === 'login' ||
+    currentPage === 'register' ||
+    currentPage === 'forgot-password' ||
+    currentPage === 'reset-password' ||
+    currentPage === 'auth-callback'
+  ) {
+    const loginRedirectNotice = intendedDestination
+      ? `Sign in to access ${describeProtectedPageLabel(intendedDestination.page)}.`
+      : null;
+
+    return (
+      <>
+        <Suspense
+          fallback={
+            <div className="min-h-screen flex items-center justify-center bg-[#F7F7F4] dark:bg-[#0B1120] p-6">
+              <div className="w-full max-w-md">
+                <PageSkeleton />
+              </div>
+            </div>
+          }
+        >
+          {currentPage === 'login' && (
+            <LoginView
+              configured={isSupabaseConfigured}
+              configError={supabaseConfigError}
+              redirectNotice={loginRedirectNotice}
+              authBanner={authBanner}
+              onClearAuthBanner={() => setAuthBanner(null)}
+              onNavigate={navigate}
+              onLoginSuccess={handleUserLoginSuccess}
+              onOpenAdminLogin={() => setAdminLoginOpen(true)}
+            />
+          )}
+
+          {currentPage === 'register' && (
+            <RegisterView
+              configured={isSupabaseConfigured}
+              configError={supabaseConfigError}
+              onNavigate={navigate}
+              onRegisterSignedIn={handleRegisterSignedIn}
+            />
+          )}
+
+          {currentPage === 'forgot-password' && (
+            <ForgotPasswordView
+              configured={isSupabaseConfigured}
+              configError={supabaseConfigError}
+              onNavigate={navigate}
+            />
+          )}
+
+          {currentPage === 'reset-password' && (
+            <ResetPasswordView
+              configured={isSupabaseConfigured}
+              configError={supabaseConfigError}
+              hasRecoverySession={passwordRecoverySession || Boolean(adminAuth.userId)}
+              onNavigate={navigate}
+              onPasswordUpdated={handlePasswordUpdated}
+            />
+          )}
+
+          {currentPage === 'auth-callback' && (
+            <AuthCallbackView
+              errorMessage={callbackError}
+              popupCompleted={oauthPopupCompleted}
+              onContinueFromPopup={() => navigate(adminAuth.isAdmin ? 'admin' : 'dashboard')}
+              onNavigate={navigate}
+            />
+          )}
+        </Suspense>
+
+        <AdminLoginModal
+          open={adminLoginOpen}
+          configured={isSupabaseConfigured}
+          configError={supabaseConfigError}
+          onClose={() => setAdminLoginOpen(false)}
+          onLogin={handleAdminLogin}
+        />
+
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  // Global Auth Gate: never render protected learner or admin pages until session is verified
+  if (routeAccess.decision !== 'allow') {
+    return (
+      <div
+        className="min-h-screen flex flex-col items-center justify-center bg-[#F7F7F4] dark:bg-[#0B1120] px-4 text-center"
+        aria-live="polite"
+      >
+        <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-8 space-y-3 shadow-sm">
+          <RefreshCw className="w-7 h-7 text-blue-700 dark:text-blue-400 animate-spin mx-auto" />
+          <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
+            {routeAccess.decision === 'loading'
+              ? 'Verifying Your Session...'
+              : 'Redirecting to Sign In...'}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Checking your authentication status before opening this page.
+          </p>
+        </div>
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[#F7F7F4] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
       <Sidebar
         currentPage={currentPage}
         onNavigate={navigate}
@@ -1077,19 +2889,28 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onSetMobileOpen={setMobileMenuOpen}
         hidden={currentPage === 'reading' && readingFocusMode}
+        hideBottomNav={
+          Boolean(modalWordOccurrences) ||
+          adminLoginOpen ||
+          Boolean(lessonToDelete) ||
+          confirmDeleteAllOpen
+        }
         canManageContent={canManageContent}
         isAdmin={adminAuth.isAdmin}
         adminEmail={adminAuth.email}
+        isAuthenticated={Boolean(adminAuth.userId)}
+        userEmail={adminAuth.email}
         onOpenAdminLogin={() => setAdminLoginOpen(true)}
         onSignOutAdmin={() => void handleAdminSignOut()}
+        onSignOutUser={() => void handleUserSignOut()}
         counts={sidebarCounts}
       />
 
-      <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 py-6 sm:py-8">
-        <div className="max-w-6xl mx-auto space-y-5">
+      <main className="flex-1 min-w-0 px-3.5 sm:px-6 lg:px-10 pt-5 pb-24 lg:py-8 overflow-x-clip">
+        <div className="max-w-6xl mx-auto space-y-6">
           {/* Supabase Connection / Retry Banner (only if error occurs) */}
           {isSupabaseConfigured && supabaseError && (
-            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-800 dark:text-amber-200">
+            <div className="rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-800 dark:text-amber-200">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span className="truncate">
@@ -1101,7 +2922,7 @@ export default function App() {
                 type="button"
                 disabled={supabaseSyncing}
                 onClick={() => void refreshFromSupabase(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${supabaseSyncing ? 'animate-spin' : ''}`} />
                 <span>Retry Sync</span>
@@ -1110,8 +2931,8 @@ export default function App() {
           )}
 
           {isSupabaseConfigured && supabaseLoading && effectiveLessons.length === 0 ? (
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center space-y-3">
-              <RefreshCw className="w-7 h-7 text-blue-600 dark:text-blue-400 animate-spin mx-auto" />
+            <div className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-12 text-center space-y-3">
+              <RefreshCw className="w-7 h-7 text-blue-700 dark:text-blue-400 animate-spin mx-auto" />
               <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
                 Loading Vocabulary Library...
               </h2>
@@ -1120,7 +2941,7 @@ export default function App() {
               </p>
             </div>
           ) : (
-            <>
+            <Suspense fallback={<PageSkeleton />}>
               {currentPage === 'dashboard' && (
                 <DashboardView
                   lessons={effectiveLessons}
@@ -1162,6 +2983,10 @@ export default function App() {
                   canManageContent={canManageContent}
                   onBack={() => navigate('parts-lessons')}
                   onOpenLesson={openLesson}
+                  onOpenReadingMode={(lessonId) => {
+                    setActiveLessonId(lessonId);
+                    navigate('reading');
+                  }}
                   onEditLesson={(lessonId) => {
                     setActiveLessonId(lessonId);
                     setCurrentPage('edit-lesson');
@@ -1175,23 +3000,50 @@ export default function App() {
               )}
 
               {currentPage === 'add-lesson' && canManageContent && (
-                <AddEditLessonView
-                  mode="add"
-                  existingLessons={effectiveLessons}
-                  preferredPartNumber={preferredPartNumber}
-                  lessonsPerPart={effectiveSettings.lessonsPerPart}
-                  wordsPerLesson={effectiveSettings.wordsPerLesson}
-                  isSaving={savingLesson}
-                  onSaveLesson={handleSaveLesson}
-                  onCancel={() => navigate('parts-lessons')}
-                />
+                <div className="space-y-6">
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('parts-lessons')}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 mb-2"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back to Parts &amp; Lessons</span>
+                    </button>
+                    <h1 className="font-display font-bold text-2xl sm:text-3xl text-slate-900 dark:text-slate-100">
+                      Add New Lesson
+                    </h1>
+                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                      Enter 10 English words to generate complete vocabulary notes, an English story,
+                      বাংলা সারাংশ, and Story Word Review, edit the preview, and approve to save directly
+                      to Supabase.
+                    </p>
+                  </div>
+
+                  <AdminAiVocabGenerator
+                    key={`add_lesson_${preferredPartNumber ?? 'auto'}`}
+                    parts={sharedParts}
+                    lessons={effectiveLessons}
+                    lessonsPerPart={effectiveSettings.lessonsPerPart}
+                    wordsPerLesson={effectiveSettings.wordsPerLesson}
+                    preferredPartNumber={preferredPartNumber}
+                    onSaveApprovedWords={handleAdminSaveApprovedAiWords}
+                    onOpenLesson={openLesson}
+                    onBrowsePartsLessons={() => navigate('parts-lessons')}
+                    onShowToast={showToast}
+                  />
+                </div>
               )}
 
               {currentPage === 'edit-lesson' && activeLesson && canManageContent && (
                 <AddEditLessonView
                   mode="edit"
                   existingLessons={effectiveLessons}
-                  editingLesson={activeLesson}
+                  editingLesson={
+                    editingLessonRawInput !== undefined && activeLesson.rawInput === undefined
+                      ? { ...activeLesson, rawInput: editingLessonRawInput }
+                      : activeLesson
+                  }
                   lessonsPerPart={effectiveSettings.lessonsPerPart}
                   wordsPerLesson={effectiveSettings.wordsPerLesson}
                   isSaving={savingLesson}
@@ -1227,6 +3079,22 @@ export default function App() {
                   onDeleteWord={handleAdminDeleteWord}
                   onSaveStoryAndReview={handleAdminSaveStoryAndReview}
                   onRunMigration={handleAdminRunMigration}
+                  onSaveApprovedAiWords={handleAdminSaveApprovedAiWords}
+                  sentenceCategories={
+                    isSupabaseConfigured ? supabaseSentenceCategories : localSentenceCategories
+                  }
+                  sentenceStructures={
+                    isSupabaseConfigured ? supabaseSentenceStructures : localSentenceStructures
+                  }
+                  sentenceTablesMissing={isSupabaseConfigured ? sentenceTablesMissing : false}
+                  sentenceSetupStatus={sentenceSetupStatus}
+                  onVerifySentenceSetup={handleVerifySentenceSetup}
+                  onSeedStarterStructures={handleSeedStarterStructures}
+                  onSaveSentenceCategory={handleSaveSentenceCategory}
+                  onDeleteSentenceCategory={handleDeleteSentenceCategory}
+                  onSaveSentenceStructure={handleSaveSentenceStructure}
+                  onDeleteSentenceStructure={handleDeleteSentenceStructure}
+                  initialTab={adminInitialTab}
                   onShowToast={showToast}
                 />
               )}
@@ -1237,6 +3105,40 @@ export default function App() {
                   onSelectWordOccurrences={(occurrences) => setModalWordOccurrences(occurrences)}
                   onToggleFavoriteWord={handleToggleFavoriteWord}
                   onCopy={handleCopy}
+                  onOpenLesson={openLesson}
+                />
+              )}
+
+              {currentPage === 'sentence-structures' && (
+                <SentenceStructuresView
+                  categories={effectiveSentenceCategories}
+                  structures={effectiveSentenceStructures}
+                  progressStore={sentenceProgress}
+                  loading={isSupabaseConfigured && sentenceLoading && effectiveSentenceStructures.length === 0}
+                  canManageContent={canManageContent}
+                  onSelectStructureForTracking={handleSelectStructureForTracking}
+                  onUpdateStatus={handleUpdateStructureStatus}
+                  onToggleFavorite={handleToggleStructureFavorite}
+                  onRecordPracticeAttempt={handleRecordStructurePracticeAttempt}
+                  onNavigateAdminStructures={
+                    canManageContent ? openAdminSentenceStructures : undefined
+                  }
+                  onCopy={handleCopy}
+                />
+              )}
+
+              {currentPage === 'practice-studio' && (
+                <PracticeStudioView
+                  lessons={effectiveLessons}
+                  partRecords={isSupabaseConfigured ? sharedParts : []}
+                  lessonsPerPart={effectiveSettings.lessonsPerPart}
+                  sentenceCategories={effectiveSentenceCategories}
+                  sentenceStructures={effectiveSentenceStructures}
+                  activity={effectiveActivity}
+                  studioProgress={practiceStudioProgress}
+                  onCompleteSession={handleCompletePracticeSession}
+                  onCopy={handleCopy}
+                  onNavigate={(page) => navigate(page)}
                 />
               )}
 
@@ -1291,6 +3193,7 @@ export default function App() {
                   onToggleFocusMode={setReadingFocusMode}
                   onMarkStoryCompleted={handleMarkStoryCompleted}
                   onNavigateAddLesson={emptyActionFallback}
+                  onOpenVocabulary={(lessonId) => openLesson(lessonId)}
                 />
               )}
 
@@ -1310,6 +3213,7 @@ export default function App() {
                   onReviseFavorites={() => {
                     setRevisionFilterFavorites(true);
                     setCurrentPage('revision');
+                    syncLocationHash('revision');
                   }}
                   onCopy={handleCopy}
                 />
@@ -1323,11 +3227,17 @@ export default function App() {
                   setupStatus={supabaseSetupStatus}
                   isAdmin={adminAuth.isAdmin}
                   adminEmail={adminAuth.email}
+                  isAuthenticated={Boolean(adminAuth.userId)}
+                  userEmail={adminAuth.email}
+                  emailVerified={Boolean(adminAuth.emailVerified)}
                   syncing={supabaseSyncing}
                   onVerifyDatabaseSetup={() => verifyDatabaseSetup(false)}
                   onRefreshSupabase={() => refreshFromSupabase(false)}
                   onOpenAdminLogin={() => setAdminLoginOpen(true)}
                   onOpenAdminDashboard={() => navigate('admin')}
+                  onNavigateLogin={() => navigate('login')}
+                  onNavigateRegister={() => navigate('register')}
+                  onSignOutUser={() => void handleUserSignOut()}
                   onUpdateSettings={handleUpdateSettings}
                   onImportBackup={handleImportBackup}
                   onRestoreSample={handleRestoreSample}
@@ -1335,7 +3245,7 @@ export default function App() {
                   onShowToast={showToast}
                 />
               )}
-            </>
+            </Suspense>
           )}
         </div>
       </main>
@@ -1378,7 +3288,7 @@ export default function App() {
         title={
           isSupabaseConfigured
             ? 'Reset Personal Browser Progress?'
-            : 'Delete All Vocabo Data?'
+            : "Delete All Saiful's Vocab Data?"
         }
         description={
           isSupabaseConfigured

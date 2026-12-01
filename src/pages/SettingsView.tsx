@@ -5,6 +5,8 @@ import {
   Database,
   Download,
   Lock,
+  LogIn,
+  LogOut,
   Moon,
   RefreshCw,
   RotateCcw,
@@ -12,6 +14,9 @@ import {
   Sun,
   Trash2,
   Upload,
+  UserCheck,
+  UserPlus,
+  XCircle,
 } from 'lucide-react';
 import { AppSettings, SupabaseSetupStatus, VocabStoreData } from '../types/vocab';
 import { exportStoreToJson, validateBackupJson } from '../utils/storage';
@@ -23,11 +28,17 @@ interface SettingsViewProps {
   setupStatus?: SupabaseSetupStatus | null;
   isAdmin: boolean;
   adminEmail: string | null;
+  isAuthenticated?: boolean;
+  userEmail?: string | null;
+  emailVerified?: boolean;
   syncing: boolean;
   onVerifyDatabaseSetup: () => Promise<SupabaseSetupStatus | null>;
   onRefreshSupabase: () => Promise<void>;
   onOpenAdminLogin: () => void;
   onOpenAdminDashboard: () => void;
+  onNavigateLogin?: () => void;
+  onNavigateRegister?: () => void;
+  onSignOutUser?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onImportBackup: (imported: VocabStoreData, mode: 'replace' | 'merge') => void;
   onRestoreSample: () => void;
@@ -42,11 +53,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   setupStatus,
   isAdmin,
   adminEmail,
+  isAuthenticated = false,
+  userEmail = null,
+  emailVerified = false,
   syncing,
   onVerifyDatabaseSetup,
   onRefreshSupabase,
   onOpenAdminLogin,
   onOpenAdminDashboard,
+  onNavigateLogin,
+  onNavigateRegister,
+  onSignOutUser,
   onUpdateSettings,
   onImportBackup,
   onRestoreSample,
@@ -63,7 +80,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const a = document.createElement('a');
     const dateStr = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = `vocabo-by-saiful-backup-${dateStr}.json`;
+    a.download = `saifuls-vocab-backup-${dateStr}.json`;
     a.click();
     URL.revokeObjectURL(url);
     onShowToast('success', 'Backup JSON downloaded successfully.');
@@ -91,28 +108,94 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
-        <h1 className="font-display font-bold text-2xl sm:text-3xl text-slate-900 dark:text-slate-100">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-400">
+          Workspace Preferences
+        </p>
+        <h1 className="mt-1 font-display font-bold text-2xl sm:text-3xl tracking-tight text-slate-900 dark:text-slate-100">
           Settings &amp; Backup
         </h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
           Customize your workspace appearance, Part structure, cloud sync, and personal progress
           backups.
         </p>
       </div>
 
+      {/* Account & Session */}
+      {supabaseConfigured && (
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
+                  Learner Account &amp; Session
+                </h2>
+              </div>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                {isAuthenticated
+                  ? `Signed in as ${userEmail || 'Authenticated User'} (${
+                      isAdmin ? 'Administrator' : 'Regular User'
+                    }${emailVerified ? ' · Email Verified' : ''}).`
+                  : 'Sign in or create a learner account to maintain your personal session.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2.5">
+            {isAuthenticated ? (
+              onSignOutUser && (
+                <button
+                  type="button"
+                  onClick={onSignOutUser}
+                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-semibold border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Log Out</span>
+                </button>
+              )
+            ) : (
+              <>
+                {onNavigateLogin && (
+                  <button
+                    type="button"
+                    onClick={onNavigateLogin}
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>Sign In</span>
+                  </button>
+                )}
+                {onNavigateRegister && (
+                  <button
+                    type="button"
+                    onClick={onNavigateRegister}
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>Create Account</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Supabase Sync & Admin Access */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <Database className="w-4 h-4 text-blue-700 dark:text-blue-400" />
               <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
                 Shared Vocabulary Database &amp; Admin Access
               </h2>
             </div>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
               {supabaseConfigured
-                ? 'Vocabulary content syncs globally from Supabase. Your favorites, quiz history, and revision progress stay private to this browser.'
+                ? isAuthenticated
+                  ? 'Shared vocabulary content syncs globally from Supabase. Your favorites, quiz history, sentence structures progress, and revision state sync privately to your account across devices with offline caching.'
+                  : 'Vocabulary content syncs globally from Supabase. Sign in to sync your favorites, quiz history, and revision progress across devices.'
                 : supabaseConfigError
                   ? `Supabase configuration issue: ${supabaseConfigError} Running safely in local browser mode.`
                   : 'Supabase environment variables are not configured yet; currently running in local browser mode.'}
@@ -127,7 +210,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 disabled={syncing}
                 onClick={() => void onRefreshSupabase()}
-                className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
               >
                 <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
                 <span>{syncing ? 'Syncing...' : 'Refresh Vocabulary from Supabase'}</span>
@@ -137,9 +220,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 disabled={syncing}
                 onClick={() => void onVerifyDatabaseSetup()}
-                className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
               >
-                <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <ShieldCheck className="w-4 h-4 text-blue-700 dark:text-blue-400" />
                 <span>Verify Database Tables</span>
               </button>
             </>
@@ -149,7 +232,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={onOpenAdminDashboard}
-              className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
             >
               <ShieldCheck className="w-4 h-4" />
               <span>Open Admin Dashboard ({adminEmail || 'Admin'})</span>
@@ -158,7 +241,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={onOpenAdminLogin}
-              className="inline-flex items-center gap-2 px-4 py-2 min-h-[42px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
             >
               <Lock className="w-4 h-4" />
               <span>Admin Login</span>
@@ -188,11 +271,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   key={t.tableName}
                   className="flex items-center gap-1.5 font-mono text-[11px]"
                 >
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      t.exists ? 'bg-emerald-500' : 'bg-rose-500'
-                    }`}
-                  />
+                  {t.exists ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                  )}
                   <span className="truncate">{t.tableName}</span>
                 </div>
               ))}
@@ -202,11 +285,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Appearance */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6">
         <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
           Appearance
         </h2>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
           Choose between Light and Dark theme for comfortable study.
         </p>
 
@@ -214,10 +297,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => onUpdateSettings({ theme: 'light' })}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border transition-colors ${
+            className={`inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-medium border transition-colors ${
               storeData.settings.theme === 'light'
-                ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-600 text-blue-700 dark:text-blue-300'
+                : 'border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-[#F7F7F4] dark:hover:bg-slate-800'
             }`}
           >
             <Sun className="w-4 h-4" />
@@ -227,10 +310,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => onUpdateSettings({ theme: 'dark' })}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border transition-colors ${
+            className={`inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-medium border transition-colors ${
               storeData.settings.theme === 'dark'
-                ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-600 text-blue-700 dark:text-blue-300'
+                : 'border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-[#F7F7F4] dark:hover:bg-slate-800'
             }`}
           >
             <Moon className="w-4 h-4" />
@@ -240,11 +323,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Curriculum Structure */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6">
         <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
           Part &amp; Lesson Structure
         </h2>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
           By default, each Part groups 5 Lessons of 10 words each (50 words per Part).
         </p>
 
@@ -267,7 +350,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   lessonsPerPart: Math.max(1, Math.min(20, parseInt(e.target.value || '5', 10))),
                 })
               }
-              className="w-full px-3 py-2 min-h-[42px] rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono-num text-slate-900 dark:text-slate-100"
+              className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
             />
           </div>
 
@@ -289,19 +372,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   wordsPerLesson: Math.max(1, Math.min(50, parseInt(e.target.value || '10', 10))),
                 })
               }
-              className="w-full px-3 py-2 min-h-[42px] rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono-num text-slate-900 dark:text-slate-100"
+              className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
             />
           </div>
         </div>
       </section>
 
       {/* Backup & Restore */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div>
           <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
             Backup &amp; Restore
           </h2>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Export a full JSON snapshot of your lessons and personal study progress.
             {!supabaseConfigured &&
               ' In local mode, you can also import backups or reload Sample Lesson 1.1.'}
@@ -312,7 +395,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={handleExport}
-            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
           >
             <Download className="w-4 h-4" />
             <span>Export All Data (JSON)</span>
@@ -323,7 +406,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <Upload className="w-4 h-4" />
                 <span>Import Backup JSON</span>
@@ -340,7 +423,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={onRestoreSample}
-                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>Load Sample Lesson 1.1</span>
@@ -350,7 +433,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         {pendingImport && !supabaseConfigured && (
-          <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+          <div className="rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-700 p-4 space-y-3">
             <div className="text-sm text-slate-800 dark:text-slate-200">
               Backup verified:{' '}
               <span className="font-semibold font-mono-num">{pendingImport.lessons.length}</span>{' '}
@@ -367,7 +450,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onImportBackup(pendingImport, 'merge');
                   setPendingImport(null);
                 }}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700"
+                className="px-4 py-2 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-semibold bg-blue-700 text-white hover:bg-blue-800"
               >
                 Merge with Existing
               </button>
@@ -377,14 +460,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onImportBackup(pendingImport, 'replace');
                   setPendingImport(null);
                 }}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700"
+                className="px-4 py-2 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700"
               >
                 Replace All Data
               </button>
               <button
                 type="button"
                 onClick={() => setPendingImport(null)}
-                className="px-4 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-700"
+                className="px-4 py-2 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-stone-200/60 dark:hover:bg-slate-700"
               >
                 Cancel
               </button>
@@ -394,7 +477,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Danger Zone */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/50 p-5 sm:p-6">
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-rose-200 dark:border-rose-900/50 p-5 sm:p-6">
         <h2 className="font-display font-semibold text-base text-rose-700 dark:text-rose-400">
           {supabaseConfigured ? 'Reset Personal Study Progress' : 'Danger Zone'}
         </h2>

@@ -1,6 +1,6 @@
-# Supabase Integration & Setup Guide — Vocabo by Saiful
+# Supabase Integration & Setup Guide — Saiful's Vocab
 
-This guide explains how to connect **Vocabo by Saiful** to Supabase PostgreSQL so all vocabulary content (Parts, Lessons, Vocabulary Words, Stories, Bangla Summaries, and Story Word Reviews) is shared across every device, while Admin CRUD operations are protected by Supabase Authentication and PostgreSQL Row Level Security (RLS).
+This guide explains how to connect **Saiful's Vocab** to Supabase PostgreSQL so all vocabulary content (Parts, Lessons, Vocabulary Words, Stories, Bangla Summaries, and Story Word Reviews) is shared across every device, while Admin CRUD operations are protected by Supabase Authentication and PostgreSQL Row Level Security (RLS).
 
 ---
 
@@ -94,7 +94,7 @@ VITE_SUPABASE_ANON_KEY="your-supabase-anon-or-publishable-key"
 
 Before migrating, make sure you open the app on the browser/device that currently holds your existing lessons in `localStorage`.
 
-1. Open your deployed or local **Vocabo by Saiful** app.
+1. Open your deployed or local **Saiful's Vocab** app.
 2. In the sidebar footer (or **Settings**), click **Admin Login** and sign in with your Supabase Admin email & password.
 3. Open **Admin Dashboard** → **Migrate Local Data**.
 4. **First, click "Download Full JSON Backup"** to save a complete safety copy of your local data.
@@ -145,3 +145,105 @@ npm run build
 ```
 
 Push changes to GitHub and trigger a Vercel production deployment (`vercel --prod` or automatic Git deploy).
+
+---
+
+## 8. Migration `005_user_progress_sync.sql` (Cloud Progress Sync & 30-Day Session Enforcement)
+
+Run all migrations in order in the Supabase **SQL Editor** (`001` through `005`), specifically including:
+
+- `supabase/migrations/005_user_progress_sync.sql`
+
+This additive migration:
+1. Creates `public.user_learning_progress` with strict owner-only Row Level Security (`auth.uid() = user_id`) so each learner's vocabulary progress, favorites, quiz/revision/reading history, Sentence Structures mastery, Practice Studio sessions, and settings sync across browser reloads and devices without modifying shared vocabulary tables or existing Admin policies.
+2. Creates the `SECURITY DEFINER` RPC `public.get_current_session_age_status()` (callable only by `authenticated` users) so server-side API endpoints validate that regular users' login sessions have not exceeded the strict **30-day (720-hour)** maximum session lifetime.
+
+---
+
+## 9. Supabase Auth URL Configuration (Required for Gmail Confirmation & Password Reset)
+
+To ensure clicking a verification link inside Gmail (desktop or mobile) redirects back to `/auth/callback` cleanly instead of failing or landing on `localhost`:
+
+1. Open Supabase Dashboard → **Authentication** → **URL Configuration**.
+2. Set **Site URL** to your production Vercel URL:
+   ```text
+   https://vocabo-by-saiful.vercel.app
+   ```
+   *(Replace with your exact production domain if different.)*
+3. Add ALL of the following under **Redirect URLs**:
+   ```text
+   https://vocabo-by-saiful.vercel.app/auth/callback
+   https://vocabo-by-saiful.vercel.app/reset-password
+   https://vocabo-by-saiful.vercel.app/**
+   http://localhost:3000/auth/callback
+   http://localhost:3000/reset-password
+   ```
+4. Click **Save**.
+
+---
+
+## 10. Custom SMTP & Auth Email Rate Limits (Prevents "Too many signup attempts")
+
+Supabase's default built-in email sender enforces very low project-wide limits (~2–3 emails/hour total across all users), which quickly triggers `"Too many signup attempts"` in production.
+
+### Configure Custom SMTP (Recommended for Production)
+1. Create an SMTP credential from a dedicated transactional provider such as **Resend** (free tier 3,000 emails/month), **Postmark**, **SendGrid**, or **Brevo**.
+2. In Supabase Dashboard → **Project Settings** → **Authentication** → **SMTP Settings**:
+   - Enable **Enable Custom SMTP**.
+   - **Sender email**: e.g. `noreply@yourdomain.com` (verified domain in your SMTP provider).
+   - **Sender name**: `Saiful's Vocab`
+   - **Host / Port / Username / Password**: from your SMTP provider (e.g. Resend SMTP `smtp.resend.com`, port `465` or `587`, username `resend`, password `<RESEND_API_KEY>`).
+   - **Minimum interval per user**: `60` seconds (matches the frontend cooldown).
+3. In **Authentication** → **Rate Limits**:
+   - After enabling Custom SMTP, increase **Rate limit for sending emails** (default `2/hour` with built-in SMTP) to `30/hour` or higher for production signups and password resets.
+
+---
+
+## 11. Strict 30-Day Automatic Session Expiration
+
+Regular user sessions automatically expire **30 days (720 hours)** after initial sign-in (`loginAt`), regardless of page refreshes, browser restarts, **Remember Me**, token refreshes, or continuous activity.
+
+- **Client enforcement**: Tracks `{ userId, startedAtMs, sessionId }` per login and checks lifetime on initialization, focus/visibility, route navigation, and every 60 seconds.
+- **Server enforcement**: `GET /api/auth/session` and all protected learner `/api/*` endpoints (`/api/practice-studio/*`, `/api/sentence-practice/evaluate`) verify session age via `get_current_session_age_status()` / `last_sign_in_at` and return HTTP `401` (`"Your 30-day session has expired. Please log in again."`) once 30 days elapse.
+- **Admin accounts preserved**: Existing Admin accounts in `public.admin_users` retain their existing Admin Login flow and Admin API access uninterrupted.
+
+---
+
+## 12. Enable Google Sign-In (Google Cloud OAuth + Supabase Setup)
+
+> **Verified current status:** Querying `https://fshucvoqdsnynogytaqy.supabase.co/auth/v1/settings` confirms `"google": false`. You must enable the Google provider in Supabase and configure Google Cloud OAuth credentials before live Google login will complete in production.
+
+### Step A — Create Google OAuth 2.0 Credentials in Google Cloud Console
+1. Open [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials).
+2. Configure your **OAuth consent screen** (External, App name: `Saiful's Vocab`, User support email & Developer contact email).
+3. Click **Create Credentials** → **OAuth client ID** → Application type: **Web application**.
+4. Under **Authorized JavaScript origins**, add:
+   ```text
+   https://vocabo-by-saiful.vercel.app
+   http://localhost:3000
+   ```
+5. Under **Authorized redirect URIs**, add your **Supabase OAuth callback URL** (this goes to Supabase Auth, NOT directly to Vercel):
+   ```text
+   https://fshucvoqdsnynogytaqy.supabase.co/auth/v1/callback
+   ```
+   *(If using a custom Supabase domain, use `https://<your-project-ref>.supabase.co/auth/v1/callback`.)*
+6. Click **Create** and copy the generated **Client ID** and **Client Secret**.
+
+### Step B — Enable Google Provider in Supabase Dashboard
+1. Open your Supabase Dashboard → **Authentication** → **Sign In / Providers** → **Google**.
+2. Toggle **Enable Sign in with Google** ON.
+3. Paste your **Client ID** and **Client Secret** from Step A.
+4. Click **Save**. *(Never put Google Client Secret or `SUPABASE_SERVICE_ROLE_KEY` in frontend `.env` files.)*
+
+### Step C — Verify Redirect URLs in Supabase Dashboard
+1. Go to **Authentication** → **URL Configuration**.
+2. Confirm **Site URL** is your production URL (e.g. `https://vocabo-by-saiful.vercel.app`).
+3. Confirm **Redirect URLs** includes:
+   ```text
+   https://vocabo-by-saiful.vercel.app/auth/callback
+   http://localhost:3000/auth/callback
+   ```
+
+Once enabled, regular users clicking **Continue with Google** on Login or Registration will see Google's official account selection popup (`prompt=select_account`), with an automatic redirect fallback if popups are blocked, and a strict 30-day maximum session lifetime enforced identically to email/password accounts.
+
+

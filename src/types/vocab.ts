@@ -159,10 +159,13 @@ export interface ParseResult {
 }
 
 export type AppPage =
+  | 'landing'
   | 'dashboard'
   | 'parts-lessons'
   | 'lesson-detail'
   | 'library'
+  | 'sentence-structures'
+  | 'practice-studio'
   | 'flashcards'
   | 'quiz'
   | 'revision'
@@ -172,7 +175,12 @@ export type AppPage =
   | 'add-lesson'
   | 'edit-lesson'
   | 'admin'
-  | 'settings';
+  | 'settings'
+  | 'login'
+  | 'register'
+  | 'forgot-password'
+  | 'reset-password'
+  | 'auth-callback';
 
 export interface ToastMessage {
   id: string;
@@ -185,8 +193,22 @@ export interface AdminAuthState {
   loading: boolean;
   userId: string | null;
   email: string | null;
+  emailVerified?: boolean;
+  createdAt?: string | null;
+  lastSignInAt?: string | null;
   isAdmin: boolean;
   error: string | null;
+}
+
+export interface ManagedUserSummary {
+  id: string;
+  email: string;
+  createdAt: string | null;
+  lastSignInAt: string | null;
+  emailConfirmedAt: string | null;
+  isVerified: boolean;
+  isAdmin: boolean;
+  isSelf: boolean;
 }
 
 export type MigrationConflictMode = 'skip' | 'update';

@@ -117,6 +117,9 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
 
   const [warnings, setWarnings] = useState<string[]>([]);
   const [editingWordIdx, setEditingWordIdx] = useState<number | null>(null);
+  const [lastParsedRawText, setLastParsedRawText] = useState<string>(() =>
+    mode === 'edit' ? rawText : ''
+  );
 
   useEffect(() => {
     if (mode === 'add' && !overrideNumbering) {
@@ -175,6 +178,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
 
     setDraft(result.draft);
     setWarnings(result.warnings);
+    setLastParsedRawText(rawText);
     setEditingWordIdx(null);
     setStep('preview');
   };
@@ -284,19 +288,19 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
             {mode === 'edit' ? `Edit Lesson ${editingLesson?.lessonCode}` : 'Add New Lesson'}
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Paste your formatted ChatGPT vocabulary batch below. Vocabo will organize all words,
-            story, Bangla summary, and word review automatically.
+            Paste your formatted ChatGPT vocabulary batch below. Saiful&apos;s Vocab will organize
+            all words, story, Bangla summary, and word review automatically.
           </p>
         </div>
 
         {/* Step Switcher */}
-        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+        <div className="flex items-center gap-1 p-1 bg-[#F1F0EB] dark:bg-[#0B1120] border border-stone-200/80 dark:border-slate-800 rounded-lg">
           <button
             type="button"
             onClick={() => setStep('paste')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               step === 'paste'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
@@ -306,15 +310,15 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (draft.words.length === 0 && rawText.trim()) {
+              if (rawText.trim() && rawText !== lastParsedRawText) {
                 handleOrganize();
               } else {
                 setStep('preview');
               }
             }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               step === 'preview'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
@@ -325,7 +329,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
       </div>
 
       {/* Automatic Numbering & Optional Override Bar */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5">
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-4 sm:p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -345,7 +349,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
           <button
             type="button"
             onClick={() => setOverrideNumbering((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors self-start sm:self-auto"
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-[38px] rounded-lg text-xs font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors self-start sm:self-auto"
           >
             <Edit3 className="w-3.5 h-3.5" />
             <span>{overrideNumbering ? 'Use Auto Numbering' : 'Override Part / Lesson'}</span>
@@ -353,7 +357,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
         </div>
 
         {overrideNumbering && (
-          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="mt-4 pt-4 border-t border-stone-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
                 htmlFor="part-number-input"
@@ -367,7 +371,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                 min={1}
                 value={partNumber}
                 onChange={(e) => setPartNumber(Math.max(1, parseInt(e.target.value || '1', 10)))}
-                className="w-full px-3 py-2 min-h-[42px] rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
 
@@ -386,7 +390,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                 onChange={(e) =>
                   setLessonIndexInPart(Math.max(1, parseInt(e.target.value || '1', 10)))
                 }
-                className="w-full px-3 py-2 min-h-[42px] rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm font-mono-num text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
           </div>
@@ -405,7 +409,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
 
       {/* STEP 1: PASTE AREA */}
       {step === 'paste' && (
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 space-y-4">
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="lesson-paste-area"
@@ -418,7 +422,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
               <button
                 type="button"
                 onClick={handleLoadExample}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>Load Sample Template</span>
@@ -427,7 +431,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setRawText('')}
-                  className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                  className="px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
                 >
                   Clear
                 </button>
@@ -441,7 +445,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
             onChange={(e) => setRawText(e.target.value)}
             rows={16}
             placeholder={`Paste your ChatGPT lesson here...\n\nExample:\n## 11. Accurate\n**Meaning:** সঠিক, নির্ভুল\n**Example:** Make sure your measurements are accurate.\n**বাংলা:** নিশ্চিত করুন আপনার মাপগুলো সঠিক আছে।\n**Synonyms:** Exact (সঠিক), Precise (নির্ভুল)\n**Antonyms:** Inaccurate (ভুল)\n\n## Story\n...\n\n## বাংলা সারাংশ\n...\n\n## Story Word Review\n...`}
-            className="w-full p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 font-sans"
+            className="w-full p-4 rounded-xl bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700 font-sans"
           />
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
@@ -453,7 +457,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
               type="button"
               onClick={handleOrganize}
               disabled={!rawText.trim()}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>Organize Lesson</span>
@@ -485,7 +489,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
           )}
 
           {/* Action Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-4">
             <div className="text-sm text-slate-700 dark:text-slate-200">
               <span className="font-semibold font-mono-num">{draft.words.length}</span> words
               organized · Story {draft.story ? 'detected' : 'empty'} · Bangla Summary{' '}
@@ -496,7 +500,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
               <button
                 type="button"
                 onClick={() => setStep('paste')}
-                className="px-4 py-2 min-h-[42px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                className="px-4 py-2 min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 Back to Paste
               </button>
@@ -527,7 +531,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
               <button
                 type="button"
                 onClick={handleAddEmptyWord}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-medium bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Word</span>
@@ -539,7 +543,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
               return (
                 <div
                   key={word.id}
-                  className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5"
+                  className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-4 sm:p-5"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -597,7 +601,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingWordIdx(isEditingThis ? null : idx)}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                        className="px-3 py-1.5 min-h-[44px] sm:min-h-[32px] rounded-lg text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
                       >
                         {isEditingThis ? 'Done' : 'Edit'}
                       </button>
@@ -605,7 +609,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                         type="button"
                         onClick={() => handleRemoveWord(idx)}
                         aria-label={`Remove ${word.word}`}
-                        className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -613,7 +617,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                   </div>
 
                   {isEditingThis && (
-                    <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="mt-4 pt-4 border-t border-stone-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-medium text-slate-500 mb-1">
                           Word
@@ -622,7 +626,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                           type="text"
                           value={word.word}
                           onChange={(e) => handleUpdateWord(idx, { word: e.target.value })}
-                          className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                          className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                         />
                       </div>
                       <div className="grid grid-cols-2 gap-2">
@@ -637,7 +641,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                               handleUpdateWord(idx, { partOfSpeech: e.target.value || undefined })
                             }
                             placeholder="e.g. verb"
-                            className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                            className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                           />
                         </div>
                         <div>
@@ -653,7 +657,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                               })
                             }
                             placeholder="e.g. B2"
-                            className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                            className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                           />
                         </div>
                       </div>
@@ -667,7 +671,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                           onChange={(e) =>
                             handleUpdateWord(idx, { banglaMeaning: e.target.value })
                           }
-                          className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                          className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                         />
                       </div>
                       <div className="sm:col-span-2">
@@ -680,7 +684,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                           onChange={(e) =>
                             handleUpdateWord(idx, { exampleSentence: e.target.value })
                           }
-                          className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                          className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                         />
                       </div>
                       <div className="sm:col-span-2">
@@ -693,7 +697,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                           onChange={(e) =>
                             handleUpdateWord(idx, { banglaTranslation: e.target.value })
                           }
-                          className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                          className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                         />
                       </div>
                       <div>
@@ -710,7 +714,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                               synonyms: parseTermMeaningList(e.target.value),
                             })
                           }
-                          className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                          className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                         />
                       </div>
                       <div>
@@ -727,7 +731,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                               antonyms: parseTermMeaningList(e.target.value),
                             })
                           }
-                          className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm"
+                          className="w-full px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-700"
                         />
                       </div>
                     </div>
@@ -738,7 +742,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
           </section>
 
           {/* Story, Bangla Summary, Story Word Review Editors */}
-          <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-6 space-y-5">
+          <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-4 sm:p-6 space-y-5">
             <div>
               <label
                 htmlFor="preview-story"
@@ -751,7 +755,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                 rows={5}
                 value={draft.story}
                 onChange={(e) => setDraft((prev) => ({ ...prev, story: e.target.value }))}
-                className="w-full p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
 
@@ -769,7 +773,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, banglaSummary: e.target.value }))
                 }
-                className="w-full p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
 
@@ -787,7 +791,7 @@ export const AddEditLessonView: React.FC<AddEditLessonViewProps> = ({
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, storyWordReviewRaw: e.target.value }))
                 }
-                className="w-full p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/90 dark:border-slate-800 text-base sm:text-sm leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
 

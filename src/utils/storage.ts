@@ -181,7 +181,7 @@ export function saveStore(data: VocabStoreData): boolean {
 export function exportStoreToJson(data: VocabStoreData): string {
   return JSON.stringify(
     {
-      app: 'Vocabo by Saiful',
+      app: "Saiful's Vocab",
       exportedAt: new Date().toISOString(),
       ...data,
     },

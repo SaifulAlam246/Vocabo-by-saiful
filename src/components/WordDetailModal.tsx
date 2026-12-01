@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { ArrowUpRight, Copy, Star, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowUpRight, Copy, Star, Volume2, X } from 'lucide-react';
 import { Lesson, VocabWord } from '../types/vocab';
+import { isSpeechSynthesisSupported, PronunciationAccent, speakEnglishText } from '../utils/speech';
 
 export interface WordOccurrence {
   word: VocabWord;
@@ -27,23 +28,32 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
   const [activeIdx, setActiveIdx] = useState(
     Math.min(initialIndex, Math.max(0, occurrences.length - 1))
   );
+  const [speakingAccent, setSpeakingAccent] = useState<PronunciationAccent | null>(null);
+  const speechSupported = useMemo(() => isSpeechSynthesisSupported(), []);
 
   if (occurrences.length === 0) return null;
 
   const current = occurrences[activeIdx] ?? occurrences[0];
   const { word, lesson } = current;
 
+  const handleSpeak = (accent: PronunciationAccent) => {
+    speakEnglishText(word.word, accent, {
+      onStart: () => setSpeakingAccent(accent),
+      onEnd: () => setSpeakingAccent((prev) => (prev === accent ? null : prev)),
+    });
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="word-modal-title"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl">
+      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 shadow-2xl">
         {/* Header */}
-        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 px-5 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-          <div>
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 px-6 py-4 bg-white dark:bg-[#111827] border-b border-stone-200/90 dark:border-slate-800">
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className="font-mono-num">Part {lesson.partNumber}</span>
               <span aria-hidden="true">·</span>
@@ -51,22 +61,52 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
               {word.partOfSpeech && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>{word.partOfSpeech}</span>
+                  <span className="italic">{word.partOfSpeech}</span>
                 </>
               )}
               {word.cefrLevel && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono-num">{word.cefrLevel}</span>
+                  <span className="font-mono-num font-semibold text-blue-700 dark:text-blue-400">
+                    {word.cefrLevel}
+                  </span>
                 </>
               )}
             </div>
             <h2
               id="word-modal-title"
-              className="mt-1 font-display font-bold text-2xl text-slate-900 dark:text-slate-100"
+              className="mt-1 font-display font-bold text-2xl sm:text-3xl tracking-tight text-slate-900 dark:text-slate-100 break-words"
             >
               {word.word}
             </h2>
+            {speechSupported && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSpeak('en-US')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
+                    speakingAccent === 'en-US'
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-stone-200 dark:border-slate-700 bg-[#F7F7F4] dark:bg-[#0B1120] text-slate-700 dark:text-slate-200 hover:border-blue-600'
+                  }`}
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>US</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSpeak('en-GB')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
+                    speakingAccent === 'en-GB'
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-stone-200 dark:border-slate-700 bg-[#F7F7F4] dark:bg-[#0B1120] text-slate-700 dark:text-slate-200 hover:border-blue-600'
+                  }`}
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>UK</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -79,7 +119,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                 )
               }
               aria-label="Copy word details"
-              className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-stone-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
             >
               <Copy className="w-4 h-4" />
             </button>
@@ -90,7 +130,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
               className={`inline-flex items-center justify-center w-10 h-10 rounded-lg ${
                 word.isFavorite
                   ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                  : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  : 'text-slate-400 hover:text-amber-500 hover:bg-stone-100 dark:hover:bg-slate-800'
               }`}
             >
               <Star className={`w-4 h-4 ${word.isFavorite ? 'fill-current' : ''}`} />
@@ -99,7 +139,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close modal"
-              className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-stone-100 dark:hover:text-slate-200 dark:hover:bg-slate-800"
             >
               <X className="w-5 h-5" />
             </button>
@@ -108,7 +148,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
 
         {/* If duplicated across multiple lessons, let user switch between occurrences */}
         {occurrences.length > 1 && (
-          <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800">
+          <div className="px-6 py-3 bg-[#F7F7F4] dark:bg-[#0B1120] border-b border-stone-200/90 dark:border-slate-800">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
               Appears in {occurrences.length} lessons — select context:
             </div>
@@ -120,8 +160,8 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                   onClick={() => setActiveIdx(idx)}
                   className={`px-3 py-1 rounded-md text-xs font-medium transition-colors font-mono-num ${
                     idx === activeIdx
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   Lesson {occ.lesson.lessonCode}
@@ -132,19 +172,19 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
         )}
 
         {/* Body */}
-        <div className="p-5 sm:p-6 space-y-5">
+        <div className="p-6 space-y-5">
           <div>
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500 dark:text-slate-400 mb-1">
               Bangla Meaning
             </div>
-            <p className="text-lg font-medium text-slate-900 dark:text-slate-100">
+            <p className="text-lg sm:text-xl font-semibold text-blue-800 dark:text-blue-300 leading-relaxed">
               {word.banglaMeaning || '—'}
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-stone-200/80 dark:border-slate-800">
             <div>
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500 dark:text-slate-400 mb-1">
                 Example Sentence
               </div>
               <p className="text-sm sm:text-base text-slate-800 dark:text-slate-200 leading-relaxed">
@@ -152,7 +192,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
               </p>
             </div>
             <div>
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500 dark:text-slate-400 mb-1">
                 বাংলা অনুবাদ
               </div>
               <p className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed">
@@ -161,9 +201,9 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-stone-200/80 dark:border-slate-800">
             <div>
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500 dark:text-slate-400 mb-1.5">
                 Synonyms
               </div>
               {word.synonyms.length > 0 ? (
@@ -183,7 +223,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
             </div>
 
             <div>
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500 dark:text-slate-400 mb-1.5">
                 Antonyms
               </div>
               {word.antonyms.length > 0 ? (
@@ -203,7 +243,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-4 border-t border-stone-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-slate-500 dark:text-slate-400">
               Revision status:{' '}
               <span className="font-medium text-slate-800 dark:text-slate-200 capitalize">
@@ -220,7 +260,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                 onClose();
                 onOpenLesson(lesson.id);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors whitespace-nowrap"
             >
               <span>Open Lesson {lesson.lessonCode}</span>
               <ArrowUpRight className="w-4 h-4" />

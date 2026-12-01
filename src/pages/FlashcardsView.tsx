@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -6,9 +6,11 @@ import {
   RotateCw,
   Shuffle,
   Star,
+  Volume2,
 } from 'lucide-react';
 import { Lesson, VocabWord } from '../types/vocab';
 import { sortLessons } from '../utils/numbering';
+import { isSpeechSynthesisSupported, speakEnglishText } from '../utils/speech';
 
 interface FlashcardsViewProps {
   lessons: Lesson[];
@@ -39,8 +41,9 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [shuffledOrder, setShuffledOrder] = useState<string[] | null>(null);
   const [sessionReviewed, setSessionReviewed] = useState<Record<string, 'known' | 'difficult'>>({});
+  const [speaking, setSpeaking] = useState(false);
 
-  // Mobile touch swipe tracking
+  const speechSupported = useMemo(() => isSpeechSynthesisSupported(), []);
   const touchStartX = useRef<number | null>(null);
 
   const sortedLessons = useMemo(() => sortLessons(lessons), [lessons]);
@@ -71,7 +74,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
       }
     }
     return list;
-  }, [sortedLessons, scope, selectedPart, selectedLessonId, shuffledOrder]);
+  }, [sortedLessons, scope, selectedPart, selectedLessonId]);
 
   const deck = useMemo(() => {
     if (!shuffledOrder) return baseEntries;
@@ -106,29 +109,60 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     setFlipped(false);
   };
 
-  const goNext = () => {
+  const goNext = useCallback(() => {
     if (deck.length <= 1) return;
     setFlipped(false);
     setCurrentIndex((prev) => (prev + 1 < deck.length ? prev + 1 : 0));
-  };
+  }, [deck.length]);
 
-  const goPrev = () => {
+  const goPrev = useCallback(() => {
     if (deck.length <= 1) return;
     setFlipped(false);
     setCurrentIndex((prev) => (prev - 1 >= 0 ? prev - 1 : deck.length - 1));
-  };
+  }, [deck.length]);
 
-  const handleOutcome = (outcome: 'known' | 'difficult') => {
+  const handleOutcome = useCallback(
+    (outcome: 'known' | 'difficult') => {
+      if (!activeEntry) return;
+      onMarkWord(activeEntry.lesson.id, activeEntry.word.id, outcome);
+      setSessionReviewed((prev) => ({ ...prev, [activeEntry.word.id]: outcome }));
+      if (safeIndex + 1 < deck.length) {
+        setFlipped(false);
+        setCurrentIndex(safeIndex + 1);
+      } else {
+        setFlipped(false);
+      }
+    },
+    [activeEntry, deck.length, onMarkWord, safeIndex]
+  );
+
+  // Quizlet-style keyboard shortcuts for focused study
+  useEffect(() => {
     if (!activeEntry) return;
-    onMarkWord(activeEntry.lesson.id, activeEntry.word.id, outcome);
-    setSessionReviewed((prev) => ({ ...prev, [activeEntry.word.id]: outcome }));
-    if (safeIndex + 1 < deck.length) {
-      setFlipped(false);
-      setCurrentIndex(safeIndex + 1);
-    } else {
-      setFlipped(false);
-    }
-  };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setFlipped((f) => !f);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === '1') {
+        e.preventDefault();
+        handleOutcome('difficult');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        handleOutcome('known');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeEntry, goNext, goPrev, handleOutcome]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0]?.clientX ?? null;
@@ -146,20 +180,32 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
     }
   };
 
+  const handleSpeakActive = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!activeEntry) return;
+    speakEnglishText(activeEntry.word.word, 'en-US', {
+      onStart: () => setSpeaking(true),
+      onEnd: () => setSpeaking(false),
+    });
+  };
+
   const sessionCount = Object.keys(sessionReviewed).length;
   const progressPercent =
     deck.length > 0 ? Math.round(((safeIndex + 1) / deck.length) * 100) : 0;
 
   return (
     <div className="space-y-6 max-w-3xl mx-auto">
-      {/* Header & Filter Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Header & Shuffle */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display font-bold text-2xl sm:text-3xl text-slate-900 dark:text-slate-100">
+          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-blue-700 dark:text-blue-400">
+            Active Recall
+          </p>
+          <h1 className="mt-1 font-display font-bold text-2xl sm:text-3xl tracking-tight text-slate-900 dark:text-slate-100">
             Word Flashcards
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Tap card to flip · Swipe left/right on mobile · Track Known vs Need Practice.
+            Flip cards to test recall and track Known vs. Need Practice words.
           </p>
         </div>
 
@@ -167,7 +213,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
           type="button"
           onClick={handleShuffle}
           disabled={deck.length <= 1}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap"
         >
           <Shuffle className="w-3.5 h-3.5" />
           <span>Shuffle Deck</span>
@@ -175,7 +221,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
       </div>
 
       {/* Filter Bar */}
-      <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
@@ -190,10 +236,10 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => handleScopeChange(tab.id)}
-              className={`px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                 scope === tab.id
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  ? 'bg-blue-700 text-white'
+                  : 'bg-[#F1F0EB] dark:bg-[#0B1120] text-slate-700 dark:text-slate-300 hover:bg-stone-200/80 dark:hover:bg-slate-800'
               }`}
             >
               {tab.label}
@@ -210,7 +256,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               setFlipped(false);
             }}
             aria-label="Select Part"
-            className="w-full sm:w-64 px-3 py-2 min-h-[40px] rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-800 dark:text-slate-200"
+            className="w-full sm:w-64 px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200 dark:border-slate-800 text-base sm:text-sm text-slate-800 dark:text-slate-200"
           >
             {partNumbers.map((num) => (
               <option key={num} value={String(num)}>
@@ -229,7 +275,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               setFlipped(false);
             }}
             aria-label="Select Lesson"
-            className="w-full sm:w-72 px-3 py-2 min-h-[40px] rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm text-slate-800 dark:text-slate-200"
+            className="w-full sm:w-72 px-3 py-2 min-h-[44px] rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200 dark:border-slate-800 text-base sm:text-sm text-slate-800 dark:text-slate-200"
           >
             {sortedLessons.map((l) => (
               <option key={l.id} value={l.id}>
@@ -241,7 +287,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
       </section>
 
       {deck.length === 0 ? (
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 text-center">
+        <div className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-10 text-center">
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {lessons.length === 0
               ? 'No vocabulary words saved yet. Add a lesson first to study flashcards.'
@@ -251,7 +297,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
             <button
               type="button"
               onClick={onNavigateAddLesson}
-              className="mt-4 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700"
+              className="mt-4 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800"
             >
               Add New Lesson
             </button>
@@ -268,9 +314,9 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                 </span>
                 <span>{sessionCount} reviewed this session</span>
               </div>
-              <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-stone-200 dark:bg-slate-800 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-blue-600 dark:bg-blue-500 transition-all duration-200"
+                  className="h-full rounded-full bg-blue-700 dark:bg-blue-500 transition-all duration-200"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
@@ -288,13 +334,13 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                 tabIndex={0}
                 onClick={() => setFlipped((f) => !f)}
                 onKeyDown={(e) => {
-                  if (e.key === ' ' || e.key === 'Enter') {
+                  if (e.key === 'Enter') {
                     e.preventDefault();
                     setFlipped((f) => !f);
                   }
                 }}
                 aria-label="Flip flashcard"
-                className="relative w-full min-h-[320px] sm:min-h-[360px] cursor-pointer select-none transition-transform duration-500"
+                className="relative w-full min-h-[340px] sm:min-h-[380px] cursor-pointer select-none transition-transform duration-500"
                 style={{
                   transformStyle: 'preserve-3d',
                   transform: flipped ? 'rotateY(180deg)' : 'rotateY(0deg)',
@@ -302,7 +348,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               >
                 {/* FRONT SIDE */}
                 <div
-                  className="absolute inset-0 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 flex flex-col justify-between shadow-sm"
+                  className="absolute inset-0 rounded-2xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-6 sm:p-8 flex flex-col justify-between shadow-sm"
                   style={{ backfaceVisibility: 'hidden' }}
                 >
                   <div className="flex items-center justify-between gap-3">
@@ -312,13 +358,13 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                       {activeEntry.word.cefrLevel ? ` · ${activeEntry.word.cefrLevel}` : ''}
                     </span>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <span
-                        className={`text-xs font-medium ${
+                        className={`text-xs font-semibold ${
                           activeEntry.word.revisionStatus === 'known'
-                            ? 'text-emerald-600 dark:text-emerald-400'
+                            ? 'text-emerald-700 dark:text-emerald-400'
                             : activeEntry.word.revisionStatus === 'difficult'
-                              ? 'text-amber-600 dark:text-amber-400'
+                              ? 'text-amber-700 dark:text-amber-400'
                               : 'text-slate-400'
                         }`}
                       >
@@ -328,6 +374,20 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                             ? 'Need Practice'
                             : 'New'}
                       </span>
+                      {speechSupported && (
+                        <button
+                          type="button"
+                          onClick={handleSpeakActive}
+                          aria-label={`Pronounce ${activeEntry.word.word}`}
+                          className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] p-1.5 rounded-lg transition-colors ${
+                            speaking
+                              ? 'text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-950/60'
+                              : 'text-slate-400 hover:text-blue-700 hover:bg-stone-100 dark:hover:text-blue-300 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Volume2 className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -335,7 +395,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                           onToggleFavorite(activeEntry.lesson.id, activeEntry.word.id);
                         }}
                         aria-label="Toggle favorite"
-                        className={`p-1.5 rounded-lg ${
+                        className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] p-1.5 rounded-lg ${
                           activeEntry.word.isFavorite
                             ? 'text-amber-500'
                             : 'text-slate-300 hover:text-amber-500 dark:text-slate-600'
@@ -355,40 +415,52 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   </div>
 
                   <div className="text-center text-xs text-slate-400 dark:text-slate-500">
-                    Tap card to reveal Bangla meaning &amp; example
+                    Click card or press Space to reveal Bangla meaning &amp; example
                   </div>
                 </div>
 
                 {/* BACK SIDE */}
                 <div
-                  className="absolute inset-0 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900/60 p-6 sm:p-8 flex flex-col justify-between shadow-sm overflow-y-auto"
+                  className="absolute inset-0 rounded-2xl bg-white dark:bg-[#111827] border border-blue-200 dark:border-blue-900/70 p-6 sm:p-8 flex flex-col justify-between shadow-sm overflow-y-auto"
                   style={{
                     backfaceVisibility: 'hidden',
                     transform: 'rotateY(180deg)',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-                    <span className="font-display font-bold text-lg text-slate-900 dark:text-slate-100">
-                      {activeEntry.word.word}
-                    </span>
-                    <span className="text-xs font-mono-num text-slate-400">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-stone-200/80 dark:border-slate-800">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-display font-bold text-lg text-slate-900 dark:text-slate-100 truncate">
+                        {activeEntry.word.word}
+                      </span>
+                      {speechSupported && (
+                        <button
+                          type="button"
+                          onClick={handleSpeakActive}
+                          aria-label={`Pronounce ${activeEntry.word.word}`}
+                          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] p-1 rounded-md text-slate-400 hover:text-blue-700 dark:hover:text-blue-300"
+                        >
+                          <Volume2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <span className="text-xs font-mono-num text-slate-400 shrink-0">
                       Lesson {activeEntry.lesson.lessonCode}
                     </span>
                   </div>
 
                   <div className="my-auto py-4 space-y-4">
                     <div>
-                      <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500 dark:text-slate-400 mb-1">
                         Bangla Meaning
                       </div>
-                      <p className="text-xl sm:text-2xl font-semibold text-blue-700 dark:text-blue-300 leading-snug">
+                      <p className="text-xl sm:text-2xl font-semibold text-blue-800 dark:text-blue-300 leading-snug">
                         {activeEntry.word.banglaMeaning || '—'}
                       </p>
                     </div>
 
                     {activeEntry.word.exampleSentence && (
-                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-                        <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <div className="pt-3 border-t border-stone-200/70 dark:border-slate-800 space-y-1.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-slate-500 dark:text-slate-400">
                           Example &amp; Translation
                         </div>
                         <p className="text-sm sm:text-base text-slate-800 dark:text-slate-200 leading-relaxed">
@@ -404,7 +476,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   </div>
 
                   <div className="text-center text-xs text-slate-400 dark:text-slate-500">
-                    Tap card to flip back
+                    Click card to flip back
                   </div>
                 </div>
               </div>
@@ -416,7 +488,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                 <button
                   type="button"
                   onClick={goPrev}
-                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-medium bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-50 dark:hover:bg-slate-800 transition-colors"
                 >
                   <ChevronLeft className="w-4 h-4" />
                   <span>Previous</span>
@@ -424,7 +496,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                 <button
                   type="button"
                   onClick={goNext}
-                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-medium bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-50 dark:hover:bg-slate-800 transition-colors"
                 >
                   <span>Next</span>
                   <ChevronRight className="w-4 h-4" />
@@ -450,6 +522,14 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Keyboard Hint */}
+            <p className="hidden sm:block text-center text-xs text-slate-400 dark:text-slate-500">
+              Shortcuts: <span className="font-mono-num">Space</span> flip ·{' '}
+              <span className="font-mono-num">← / →</span> navigate ·{' '}
+              <span className="font-mono-num">1</span> Need Practice ·{' '}
+              <span className="font-mono-num">2</span> Known
+            </p>
           </div>
         )
       )}

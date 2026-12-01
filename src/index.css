@@ -6,12 +6,44 @@
     --font-display: 'Plus Jakarta Sans', 'Noto Sans Bengali', system-ui, sans-serif;
     --font-sans: 'DM Sans', 'Noto Sans Bengali', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --sv-canvas: #f7f7f4;
+    --sv-surface: #ffffff;
+    --sv-surface-muted: #f1f0eb;
+    --sv-border: #e4e3dc;
+    --sv-ink: #111827;
+    --sv-ink-muted: #525866;
+    --sv-accent: #1d4ed8;
+  }
+
+  .dark {
+    --sv-canvas: #0b1120;
+    --sv-surface: #111827;
+    --sv-surface-muted: #182235;
+    --sv-border: #1e293b;
+    --sv-ink: #f1f5f9;
+    --sv-ink-muted: #94a3b8;
+    --sv-accent: #3b82f6;
   }
 
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: var(--sv-canvas);
+    color: var(--sv-ink);
+    overflow-x: clip;
+  }
+
+  button,
+  a,
+  select,
+  summary {
+    touch-action: manipulation;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -24,12 +56,46 @@
   }
 }
 
+.pb-safe-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
 .text-balance {
   text-wrap: balance;
+}
+
+@keyframes svCardEnterNext {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes svCardEnterPrev {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.sv-card-enter-next {
+  animation: svCardEnterNext 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.sv-card-enter-prev {
+  animation: svCardEnterPrev 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Smooth reduced motion respect */

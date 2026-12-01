@@ -1,4 +1,13 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabaseClient';
+import {
+  clearAllSupabaseAuthTokens,
+  isSupabaseConfigured,
+  supabase,
+} from '../lib/supabaseClient';
+import {
+  clearSessionStartMetadata,
+  extractSessionIdFromJwt,
+  recordFreshSessionStart,
+} from '../lib/sessionLifetime';
 import {
   AdminAuthState,
   Lesson,
@@ -12,8 +21,9 @@ import {
   TermMeaning,
   VocabWord,
 } from '../types/vocab';
-import { formatLessonCode, sortLessons } from '../utils/numbering';
+import { formatLessonCode, getWordRangeForLesson, sortLessons } from '../utils/numbering';
 import { parseStoryWordReview } from '../utils/lessonParser';
+import { invalidateCachedSupabaseCurriculum } from '../utils/personalProgress';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -83,53 +93,53 @@ export async function verifySupabaseDatabaseSetup(): Promise<SupabaseSetupStatus
   const { data: sessionData } = await client.auth.getSession();
   const isLoggedIn = Boolean(sessionData.session?.user);
 
-  for (const tableName of REQUIRED_VOCAB_TABLES) {
-    const { error, status } =
-      tableName === 'admin_users'
-        ? await client.from(tableName).select('user_id').limit(1)
-        : await client.from(tableName).select('*', { count: 'exact', head: true });
+  const tableResults = await Promise.all(
+    REQUIRED_VOCAB_TABLES.map(async (tableName): Promise<SupabaseTableCheckResult> => {
+      const { error, status } =
+        tableName === 'admin_users'
+          ? await client.from(tableName).select('user_id').limit(1)
+          : await client.from(tableName).select('id', { count: 'exact', head: true });
 
-    if (!error) {
-      checks.push({ tableName, exists: true });
-      if (tableName === 'admin_users' && isLoggedIn) {
-        adminTableProtected = true;
+      if (!error) {
+        if (tableName === 'admin_users' && isLoggedIn) {
+          adminTableProtected = true;
+        }
+        return { tableName, exists: true };
       }
-      continue;
-    }
 
-    if (isMissingTableError(error)) {
-      checks.push({
+      if (isMissingTableError(error)) {
+        return {
+          tableName,
+          exists: false,
+          message:
+            'Table not found. Run supabase/migrations/001_vocabo_schema.sql in Supabase SQL Editor.',
+        };
+      }
+
+      const msgLower = (error.message || '').toLowerCase();
+      if (
+        tableName === 'admin_users' &&
+        (error.code === '42501' ||
+          status === 401 ||
+          status === 403 ||
+          msgLower.includes('permission denied'))
+      ) {
+        adminTableProtected = true;
+        return {
+          tableName,
+          exists: true,
+          message: 'Protected (unauthenticated/non-admin read blocked).',
+        };
+      }
+
+      return {
         tableName,
         exists: false,
-        message: 'Table not found. Run supabase/migrations/001_vocabo_schema.sql in Supabase SQL Editor.',
-      });
-      continue;
-    }
-
-    // For admin_users when logged out or non-admin, a 42501 / 401 / 403 proves the table exists AND RLS/privileges protect it!
-    const msgLower = (error.message || '').toLowerCase();
-    if (
-      tableName === 'admin_users' &&
-      (error.code === '42501' ||
-        status === 401 ||
-        status === 403 ||
-        msgLower.includes('permission denied'))
-    ) {
-      adminTableProtected = true;
-      checks.push({
-        tableName,
-        exists: true,
-        message: 'Protected (unauthenticated/non-admin read blocked).',
-      });
-      continue;
-    }
-
-    checks.push({
-      tableName,
-      exists: false,
-      message: error.message || `Unexpected status ${status}`,
-    });
-  }
+        message: error.message || `Unexpected status ${status}`,
+      };
+    })
+  );
+  checks.push(...tableResults);
 
   const missingTables = checks.filter((c) => !c.exists).map((c) => c.tableName);
   const allTablesReady = missingTables.length === 0;
@@ -157,6 +167,9 @@ export async function verifyAdminSession(): Promise<AdminAuthState> {
       loading: false,
       userId: null,
       email: null,
+      emailVerified: false,
+      createdAt: null,
+      lastSignInAt: null,
       isAdmin: false,
       error: null,
     };
@@ -170,6 +183,9 @@ export async function verifyAdminSession(): Promise<AdminAuthState> {
         loading: false,
         userId: null,
         email: null,
+        emailVerified: false,
+        createdAt: null,
+        lastSignInAt: null,
         isAdmin: false,
         error: sessionError.message,
       };
@@ -182,10 +198,17 @@ export async function verifyAdminSession(): Promise<AdminAuthState> {
         loading: false,
         userId: null,
         email: null,
+        emailVerified: false,
+        createdAt: null,
+        lastSignInAt: null,
         isAdmin: false,
         error: null,
       };
     }
+
+    const emailVerified = Boolean(user.email_confirmed_at || user.confirmed_at);
+    const createdAt = user.created_at ?? null;
+    const lastSignInAt = user.last_sign_in_at ?? null;
 
     const { data: adminRow, error: adminError } = await supabase
       .from('admin_users')
@@ -199,6 +222,9 @@ export async function verifyAdminSession(): Promise<AdminAuthState> {
         loading: false,
         userId: user.id,
         email: user.email ?? null,
+        emailVerified,
+        createdAt,
+        lastSignInAt,
         isAdmin: false,
         error: adminError.message,
       };
@@ -209,6 +235,9 @@ export async function verifyAdminSession(): Promise<AdminAuthState> {
       loading: false,
       userId: user.id,
       email: user.email ?? null,
+      emailVerified,
+      createdAt,
+      lastSignInAt,
       isAdmin: adminRow?.role === 'admin',
       error: null,
     };
@@ -218,6 +247,9 @@ export async function verifyAdminSession(): Promise<AdminAuthState> {
       loading: false,
       userId: null,
       email: null,
+      emailVerified: false,
+      createdAt: null,
+      lastSignInAt: null,
       isAdmin: false,
       error: formatSupabaseError(err),
     };
@@ -253,6 +285,7 @@ export async function signInAdmin(email: string, password: string): Promise<Admi
 
   if (adminError) {
     await client.auth.signOut();
+    clearSessionStartMetadata();
     if (isMissingTableError(adminError)) {
       throw new Error(
         'Database table public.admin_users does not exist yet. Run supabase/migrations/001_vocabo_schema.sql in Supabase SQL Editor and insert your Admin user first.'
@@ -263,25 +296,44 @@ export async function signInAdmin(email: string, password: string): Promise<Admi
 
   if (!adminRow || adminRow.role !== 'admin') {
     await client.auth.signOut();
+    clearSessionStartMetadata();
     throw new Error(
       'This account is not authorized as an Admin. Add its user_id to public.admin_users in Supabase SQL Editor.'
     );
   }
+
+  recordFreshSessionStart({
+    userId: user.id,
+    sessionId: extractSessionIdFromJwt(data.session?.access_token),
+  });
 
   return {
     configured: true,
     loading: false,
     userId: user.id,
     email: user.email ?? cleanEmail,
+    emailVerified: Boolean(user.email_confirmed_at || user.confirmed_at),
+    createdAt: user.created_at ?? null,
+    lastSignInAt: user.last_sign_in_at ?? null,
     isAdmin: true,
     error: null,
   };
 }
 
 export async function signOutAdmin(): Promise<void> {
-  if (!supabase) return;
-  const { error } = await supabase.auth.signOut();
-  if (error) throw new Error(error.message);
+  try {
+    if (supabase) {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+      }
+    }
+  } catch {
+    await supabase?.auth.signOut({ scope: 'local' }).catch(() => undefined);
+  } finally {
+    clearAllSupabaseAuthTokens();
+    clearSessionStartMetadata();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -344,8 +396,17 @@ interface DbReviewRow {
 
 const PAGE_BATCH_SIZE = 1000;
 
+const PART_COLUMNS = 'id, part_number, title, description, created_at, updated_at';
+const LESSON_SUMMARY_COLUMNS =
+  'id, client_key, part_id, part_number, lesson_number, lesson_code, word_range_start, word_range_end, title, is_published, created_at, updated_at';
+const WORD_COLUMNS =
+  'id, lesson_id, word, part_of_speech, cefr_level, bangla_meaning, english_example, bangla_translation, synonyms, antonyms, source_number, word_order';
+const STORY_COLUMNS = 'id, lesson_id, story_content, bangla_summary';
+const REVIEW_COLUMNS = 'id, lesson_id, review_content, review_entries';
+
 async function fetchAllPaginated<T>(
   table: string,
+  selectColumns: string,
   orderBy: Array<{ column: string; ascending?: boolean }>
 ): Promise<T[]> {
   const client = getClient();
@@ -355,7 +416,7 @@ async function fetchAllPaginated<T>(
   while (true) {
     let query = client
       .from(table)
-      .select('*')
+      .select(selectColumns)
       .range(from, from + PAGE_BATCH_SIZE - 1);
 
     for (const ord of orderBy) {
@@ -378,22 +439,37 @@ async function fetchAllPaginated<T>(
   return rows;
 }
 
+export async function fetchLessonRawInputFromSupabase(lessonId: string): Promise<string | null> {
+  if (!isValidUuid(lessonId) || !isSupabaseConfigured || !supabase) return null;
+  const { data, error } = await supabase
+    .from('lessons')
+    .select('raw_input')
+    .eq('id', lessonId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return (data as { raw_input?: string | null }).raw_input ?? null;
+}
+
 export async function fetchSharedCurriculumFromSupabase(): Promise<{
   parts: PartRecord[];
   lessons: Lesson[];
 }> {
   const [partRows, lessonRows, wordRows, storyRows, reviewRows] = await Promise.all([
-    fetchAllPaginated<DbPartRow>('parts', [{ column: 'part_number', ascending: true }]),
-    fetchAllPaginated<DbLessonRow>('lessons', [
+    fetchAllPaginated<DbPartRow>('parts', PART_COLUMNS, [
+      { column: 'part_number', ascending: true },
+    ]),
+    fetchAllPaginated<DbLessonRow>('lessons', LESSON_SUMMARY_COLUMNS, [
       { column: 'part_number', ascending: true },
       { column: 'lesson_number', ascending: true },
     ]),
-    fetchAllPaginated<DbWordRow>('vocabulary_words', [
+    fetchAllPaginated<DbWordRow>('vocabulary_words', WORD_COLUMNS, [
       { column: 'lesson_id', ascending: true },
       { column: 'word_order', ascending: true },
     ]),
-    fetchAllPaginated<DbStoryRow>('stories', [{ column: 'lesson_id', ascending: true }]),
-    fetchAllPaginated<DbReviewRow>('story_word_reviews', [
+    fetchAllPaginated<DbStoryRow>('stories', STORY_COLUMNS, [
+      { column: 'lesson_id', ascending: true },
+    ]),
+    fetchAllPaginated<DbReviewRow>('story_word_reviews', REVIEW_COLUMNS, [
       { column: 'lesson_id', ascending: true },
     ]),
   ]);
@@ -567,17 +643,20 @@ export async function upsertPartInSupabase(input: {
       .eq('part_id', data.id);
 
     if (childLessons && childLessons.length > 0) {
-      for (const cl of childLessons) {
-        await client
-          .from('lessons')
-          .update({
-            part_number: partNumber,
-            lesson_code: formatLessonCode(partNumber, cl.lesson_number),
-          })
-          .eq('id', cl.id);
-      }
+      await Promise.all(
+        childLessons.map((cl) =>
+          client
+            .from('lessons')
+            .update({
+              part_number: partNumber,
+              lesson_code: formatLessonCode(partNumber, cl.lesson_number),
+            })
+            .eq('id', cl.id)
+        )
+      );
     }
 
+    invalidateCachedSupabaseCurriculum();
     return {
       id: data.id,
       partNumber: data.part_number,
@@ -596,6 +675,7 @@ export async function upsertPartInSupabase(input: {
 
   if (error || !data) throw new Error(error?.message || 'Failed to create Part.');
 
+  invalidateCachedSupabaseCurriculum();
   return {
     id: data.id,
     partNumber: data.part_number,
@@ -611,6 +691,7 @@ export async function deletePartInSupabase(partId: string): Promise<void> {
   if (!isValidUuid(partId)) throw new Error('Invalid Part ID.');
   const { error } = await client.from('parts').delete().eq('id', partId);
   if (error) throw new Error(error.message);
+  invalidateCachedSupabaseCurriculum();
 }
 
 function validateLessonInput(lesson: Lesson): void {
@@ -754,6 +835,7 @@ export async function saveLessonToSupabase(
     throw new Error(`Failed saving story word review: ${reviewErr.message}`);
   }
 
+  invalidateCachedSupabaseCurriculum();
   return {
     ...lesson,
     id: lessonId,
@@ -772,6 +854,7 @@ export async function deleteLessonInSupabase(lessonId: string): Promise<void> {
   if (!isValidUuid(lessonId)) throw new Error('Invalid Lesson ID.');
   const { error } = await client.from('lessons').delete().eq('id', lessonId);
   if (error) throw new Error(error.message);
+  invalidateCachedSupabaseCurriculum();
 }
 
 export async function upsertWordInSupabase(
@@ -813,6 +896,7 @@ export async function upsertWordInSupabase(
       .eq('id', word.id);
     if (error) throw new Error(error.message);
   }
+  invalidateCachedSupabaseCurriculum();
 }
 
 export async function deleteWordInSupabase(lessonId: string, wordId: string): Promise<void> {
@@ -827,6 +911,8 @@ export async function deleteWordInSupabase(lessonId: string, wordId: string): Pr
     .eq('id', wordId);
   if (delErr) throw new Error(delErr.message);
 
+  invalidateCachedSupabaseCurriculum();
+
   // Re-index remaining words sequentially so word_order has no gaps
   const { data: remaining, error: fetchErr } = await client
     .from('vocabulary_words')
@@ -836,15 +922,252 @@ export async function deleteWordInSupabase(lessonId: string, wordId: string): Pr
 
   if (fetchErr || !remaining) return;
 
-  for (let idx = 0; idx < remaining.length; idx++) {
-    const expectedOrder = idx + 1;
-    if (remaining[idx].word_order !== expectedOrder) {
-      await client
-        .from('vocabulary_words')
-        .update({ word_order: expectedOrder })
-        .eq('id', remaining[idx].id);
+  const updates = remaining
+    .map((row, idx) => ({ id: row.id, expectedOrder: idx + 1, currentOrder: row.word_order }))
+    .filter((item) => item.currentOrder !== item.expectedOrder);
+
+  if (updates.length > 0) {
+    await Promise.all(
+      updates.map((item) =>
+        client
+          .from('vocabulary_words')
+          .update({ word_order: item.expectedOrder })
+          .eq('id', item.id)
+      )
+    );
+  }
+}
+
+export type AiSaveDestination =
+  | {
+      mode: 'existing-lesson';
+      lessonId: string;
+    }
+  | {
+      mode: 'new-lesson';
+      partNumber: number;
+      lessonNumber: number;
+      lessonsPerPart?: number;
+      wordsPerLesson?: number;
+      title?: string;
+    };
+
+export interface AiLessonSupplement {
+  story?: string;
+  banglaSummary?: string;
+  storyWordReviewRaw?: string;
+  storyWordReview?: StoryReviewItem[];
+}
+
+export async function saveApprovedAiWordsToSupabase(
+  destination: AiSaveDestination,
+  words: VocabWord[],
+  supplement?: AiLessonSupplement
+): Promise<{ lessonId: string; lessonCode: string; partNumber: number; savedCount: number }> {
+  const client = getClient();
+  if (!Array.isArray(words) || words.length === 0) {
+    throw new Error('At least 1 approved vocabulary word is required before saving.');
+  }
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (!w.word || !w.word.trim()) {
+      throw new Error(`Entry #${i + 1} is missing an English word.`);
+    }
+    if (!w.banglaMeaning || !w.banglaMeaning.trim()) {
+      throw new Error(`Entry "${w.word}" is missing a Bangla meaning.`);
     }
   }
+
+  if (destination.mode === 'existing-lesson') {
+    if (!isValidUuid(destination.lessonId)) {
+      throw new Error('Selected destination lesson is invalid.');
+    }
+
+    const { data: lessonRow, error: lessonErr } = await client
+      .from('lessons')
+      .select('id, part_number, lesson_code, word_range_start, word_range_end')
+      .eq('id', destination.lessonId)
+      .single();
+
+    if (lessonErr || !lessonRow) {
+      throw new Error(lessonErr?.message || 'Destination lesson could not be found.');
+    }
+
+    const { data: existingWords, error: existingErr } = await client
+      .from('vocabulary_words')
+      .select('word_order, source_number')
+      .eq('lesson_id', lessonRow.id)
+      .order('word_order', { ascending: false });
+
+    if (existingErr) {
+      throw new Error(`Failed reading existing words in lesson: ${existingErr.message}`);
+    }
+
+    const maxOrder = (existingWords ?? []).reduce(
+      (max, row) => Math.max(max, Number(row.word_order) || 0),
+      0
+    );
+    const maxSource = (existingWords ?? []).reduce(
+      (max, row) => Math.max(max, Number(row.source_number) || 0),
+      0
+    );
+
+    const startOrder = maxOrder + 1;
+    const startSource =
+      maxSource > 0
+        ? maxSource + 1
+        : Math.max(1, (lessonRow.word_range_start || 1) + maxOrder);
+
+    const wordRows = words.map((w, idx) => ({
+      id: makeUuid(),
+      lesson_id: lessonRow.id,
+      word: w.word.trim(),
+      part_of_speech: w.partOfSpeech?.trim() || null,
+      cefr_level: w.cefrLevel?.trim() || null,
+      bangla_meaning: w.banglaMeaning.trim(),
+      english_example: w.exampleSentence.trim(),
+      bangla_translation: w.banglaTranslation.trim(),
+      synonyms: Array.isArray(w.synonyms) ? w.synonyms : [],
+      antonyms: Array.isArray(w.antonyms) ? w.antonyms : [],
+      source_number: startSource + idx,
+      word_order: startOrder + idx,
+    }));
+
+    const { error: insertErr } = await client.from('vocabulary_words').insert(wordRows);
+    if (insertErr) {
+      throw new Error(`Failed saving vocabulary words: ${insertErr.message}`);
+    }
+
+    const nextRangeEnd = Math.max(
+      Number(lessonRow.word_range_end) || 0,
+      startSource + words.length - 1
+    );
+    if (nextRangeEnd > (Number(lessonRow.word_range_end) || 0)) {
+      await client
+        .from('lessons')
+        .update({ word_range_end: nextRangeEnd })
+        .eq('id', lessonRow.id);
+    }
+
+    invalidateCachedSupabaseCurriculum();
+    return {
+      lessonId: lessonRow.id,
+      lessonCode: lessonRow.lesson_code,
+      partNumber: lessonRow.part_number,
+      savedCount: wordRows.length,
+    };
+  }
+
+  // Creating a new destination lesson inside the chosen Part
+  const partNumber = Math.max(1, Math.floor(destination.partNumber));
+  const lessonNumber = Math.max(1, Math.floor(destination.lessonNumber));
+  const lessonsPerPart = destination.lessonsPerPart ?? 5;
+  const wordsPerLesson = destination.wordsPerLesson ?? 10;
+
+  const part = await ensurePartExists(partNumber);
+  const lessonCode = formatLessonCode(partNumber, lessonNumber);
+  const { start } = getWordRangeForLesson(
+    partNumber,
+    lessonNumber,
+    lessonsPerPart,
+    wordsPerLesson
+  );
+  const end = start + words.length - 1;
+
+  const { data: existingLesson } = await client
+    .from('lessons')
+    .select('id')
+    .eq('part_id', part.id)
+    .eq('lesson_number', lessonNumber)
+    .maybeSingle();
+
+  if (existingLesson) {
+    throw new Error(
+      `Lesson ${lessonCode} already exists in Part ${partNumber}. Select it as an existing destination lesson or choose a different lesson number.`
+    );
+  }
+
+  const { data: insertedLesson, error: insertLessonErr } = await client
+    .from('lessons')
+    .insert({
+      part_id: part.id,
+      part_number: partNumber,
+      lesson_number: lessonNumber,
+      lesson_code: lessonCode,
+      word_range_start: start,
+      word_range_end: end,
+      title: destination.title?.trim() || `Lesson ${lessonCode}`,
+      raw_input: null,
+      is_published: true,
+    })
+    .select('id')
+    .single();
+
+  if (insertLessonErr || !insertedLesson) {
+    throw new Error(insertLessonErr?.message || `Failed creating Lesson ${lessonCode}.`);
+  }
+
+  const wordRows = words.map((w, idx) => ({
+    id: makeUuid(),
+    lesson_id: insertedLesson.id,
+    word: w.word.trim(),
+    part_of_speech: w.partOfSpeech?.trim() || null,
+    cefr_level: w.cefrLevel?.trim() || null,
+    bangla_meaning: w.banglaMeaning.trim(),
+    english_example: w.exampleSentence.trim(),
+    bangla_translation: w.banglaTranslation.trim(),
+    synonyms: Array.isArray(w.synonyms) ? w.synonyms : [],
+    antonyms: Array.isArray(w.antonyms) ? w.antonyms : [],
+    source_number: start + idx,
+    word_order: idx + 1,
+  }));
+
+  const { error: wordsErr } = await client.from('vocabulary_words').insert(wordRows);
+  if (wordsErr) {
+    throw new Error(`Failed saving vocabulary words: ${wordsErr.message}`);
+  }
+
+  // Persist story, Bangla summary, and story word review cleanly with saveLessonToSupabase
+  const { error: storyErr } = await client.from('stories').upsert(
+    {
+      lesson_id: insertedLesson.id,
+      story_content: supplement?.story?.trim() || '',
+      bangla_summary: supplement?.banglaSummary?.trim() || '',
+    },
+    { onConflict: 'lesson_id' }
+  );
+  if (storyErr) {
+    throw new Error(`Failed saving lesson story: ${storyErr.message}`);
+  }
+
+  const reviewRaw = supplement?.storyWordReviewRaw?.trim() || '';
+  const reviewEntries =
+    supplement?.storyWordReview && supplement.storyWordReview.length > 0
+      ? supplement.storyWordReview
+      : reviewRaw
+        ? parseStoryWordReview(reviewRaw)
+        : [];
+
+  const { error: reviewErr } = await client.from('story_word_reviews').upsert(
+    {
+      lesson_id: insertedLesson.id,
+      review_content: reviewRaw,
+      review_entries: reviewEntries,
+    },
+    { onConflict: 'lesson_id' }
+  );
+  if (reviewErr) {
+    throw new Error(`Failed saving story word review: ${reviewErr.message}`);
+  }
+
+  invalidateCachedSupabaseCurriculum();
+  return {
+    lessonId: insertedLesson.id,
+    lessonCode,
+    partNumber,
+    savedCount: wordRows.length,
+  };
 }
 
 export async function saveStoryAndReviewInSupabase(
@@ -885,6 +1208,7 @@ export async function saveStoryAndReviewInSupabase(
     { onConflict: 'lesson_id' }
   );
   if (revErr) throw new Error(revErr.message);
+  invalidateCachedSupabaseCurriculum();
 }
 
 // ---------------------------------------------------------------------------
@@ -919,13 +1243,15 @@ export async function migrateLocalLessonsToSupabase(
   ).sort((a, b) => a - b);
   const sourceWordCount = sortedSource.reduce((sum, l) => sum + l.words.length, 0);
 
-  // Fetch existing Parts & Lessons once to detect duplicates accurately
-  const existingPartRows = await fetchAllPaginated<DbPartRow>('parts', [
-    { column: 'part_number', ascending: true },
-  ]);
-  const existingLessonRows = await fetchAllPaginated<DbLessonRow>('lessons', [
-    { column: 'part_number', ascending: true },
-    { column: 'lesson_number', ascending: true },
+  // Fetch existing Parts & Lessons once in parallel to detect duplicates accurately
+  const [existingPartRows, existingLessonRows] = await Promise.all([
+    fetchAllPaginated<DbPartRow>('parts', PART_COLUMNS, [
+      { column: 'part_number', ascending: true },
+    ]),
+    fetchAllPaginated<DbLessonRow>('lessons', LESSON_SUMMARY_COLUMNS, [
+      { column: 'part_number', ascending: true },
+      { column: 'lesson_number', ascending: true },
+    ]),
   ]);
 
   const partIdByNumber = new Map<number, string>();

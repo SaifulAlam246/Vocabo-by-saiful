@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Award, BarChart3, Calendar, CheckCircle2, Flame } from 'lucide-react';
 import { ActivityStats, Lesson } from '../types/vocab';
 import { groupLessonsIntoParts } from '../utils/numbering';
@@ -16,6 +16,8 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
   lessonsPerPart,
   activity,
 }) => {
+  const [showAllParts, setShowAllParts] = useState(false);
+
   const metrics = useMemo(() => {
     const parts = groupLessonsIntoParts(lessons, lessonsPerPart);
     const totalLessons = lessons.length;
@@ -51,7 +53,6 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
 
     const streak = calculateStreakMetrics(activity.activeDates);
 
-    // Build last 7 days activity series
     const weeklySeries: Array<{ label: string; dateStr: string; count: number }> = [];
     const today = new Date();
     for (let offset = 6; offset >= 0; offset--) {
@@ -102,7 +103,10 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display font-bold text-2xl sm:text-3xl text-slate-900 dark:text-slate-100">
+        <p className="text-xs font-semibold uppercase tracking-[0.08em] text-blue-700 dark:text-blue-400">
+          Personal Learning Analytics
+        </p>
+        <h1 className="mt-1 font-display font-bold text-2xl sm:text-3xl tracking-tight text-slate-900 dark:text-slate-100">
           Progress Tracker
         </h1>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -111,9 +115,9 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
         </p>
       </div>
 
-      {/* Learning Streak Banner */}
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex items-center gap-4">
+      {/* Unified Streak & Consistency Strip */}
+      <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-stone-200/80 dark:divide-slate-800">
+        <div className="p-5 flex items-center gap-4">
           <div className="w-11 h-11 rounded-lg bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center shrink-0">
             <Flame className="w-5 h-5 text-amber-600 dark:text-amber-400" />
           </div>
@@ -128,9 +132,9 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex items-center gap-4">
+        <div className="p-5 flex items-center gap-4">
           <div className="w-11 h-11 rounded-lg bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center shrink-0">
-            <Award className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+            <Award className="w-5 h-5 text-blue-700 dark:text-blue-400" />
           </div>
           <div>
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -143,7 +147,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex items-center gap-4">
+        <div className="p-5 flex items-center gap-4">
           <div className="w-11 h-11 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center shrink-0">
             <Calendar className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
           </div>
@@ -160,25 +164,25 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
 
       {/* Overall Progress & Learning Activity Metrics */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6">
           <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100 mb-4">
             Overall Progress
           </h2>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-2 gap-3.5">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Words Learned</div>
               <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-100">
                 {metrics.knownWords}{' '}
                 <span className="text-xs font-normal text-slate-400">/ {metrics.totalWords}</span>
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Mastery Rate</div>
-              <div className="mt-1 font-mono-num text-xl font-bold text-blue-600 dark:text-blue-400">
+              <div className="mt-1 font-mono-num text-xl font-bold text-blue-700 dark:text-blue-400">
                 {metrics.masteryPercent}%
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Lessons Completed</div>
               <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-100">
                 {metrics.completedLessons}{' '}
@@ -187,7 +191,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
                 </span>
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Parts Completed</div>
               <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-100">
                 {metrics.completedParts}{' '}
@@ -197,42 +201,42 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
           </div>
         </section>
 
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6">
           <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100 mb-4">
             Learning Activity
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Revision Sessions</div>
               <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-100">
                 {metrics.totalRevisionSessions}
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Quiz Attempts</div>
               <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-100">
                 {metrics.totalQuizAttempts}
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Avg Quiz Score</div>
-              <div className="mt-1 font-mono-num text-xl font-bold text-blue-600 dark:text-blue-400">
+              <div className="mt-1 font-mono-num text-xl font-bold text-blue-700 dark:text-blue-400">
                 {metrics.averageQuizScore}%
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Marked Known</div>
-              <div className="mt-1 font-mono-num text-xl font-bold text-emerald-600 dark:text-emerald-400">
+              <div className="mt-1 font-mono-num text-xl font-bold text-emerald-700 dark:text-emerald-400">
                 {metrics.knownWords}
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Marked Difficult</div>
-              <div className="mt-1 font-mono-num text-xl font-bold text-amber-600 dark:text-amber-400">
+              <div className="mt-1 font-mono-num text-xl font-bold text-amber-700 dark:text-amber-400">
                 {metrics.difficultWords}
               </div>
             </div>
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
+            <div className="p-3.5 rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/70 dark:border-slate-800">
               <div className="text-xs text-slate-500 dark:text-slate-400">Stories Read</div>
               <div className="mt-1 font-mono-num text-xl font-bold text-slate-900 dark:text-slate-100">
                 {metrics.totalReadingCompleted}
@@ -245,10 +249,10 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* 1. Vocabulary Learning Progress Chart */}
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
-              Vocabulary Learning Progress
+              Vocabulary Mastery Breakdown
             </h2>
             <span className="font-mono-num text-xs text-slate-500">{metrics.totalWords} total</span>
           </div>
@@ -257,7 +261,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
             <p className="text-sm text-slate-400 py-6 text-center">No vocabulary words yet.</p>
           ) : (
             <div className="space-y-4">
-              <div className="h-4 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+              <div className="h-4 w-full rounded-full bg-stone-200/80 dark:bg-slate-800 overflow-hidden flex">
                 <div
                   className="bg-emerald-500 h-full transition-all duration-300"
                   style={{ width: `${knownPct}%` }}
@@ -269,7 +273,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
                   title={`Difficult: ${metrics.difficultWords}`}
                 />
                 <div
-                  className="bg-slate-300 dark:bg-slate-700 h-full transition-all duration-300"
+                  className="bg-stone-300 dark:bg-slate-700 h-full transition-all duration-300"
                   style={{ width: `${newPct}%` }}
                   title={`New: ${metrics.newWords}`}
                 />
@@ -277,13 +281,13 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
 
               <div className="grid grid-cols-3 gap-3 text-xs">
                 <div>
-                  <div className="text-emerald-600 dark:text-emerald-400 font-semibold">Known</div>
+                  <div className="text-emerald-700 dark:text-emerald-400 font-semibold">Known</div>
                   <div className="font-mono-num text-base font-bold text-slate-900 dark:text-slate-100">
                     {metrics.knownWords} ({knownPct}%)
                   </div>
                 </div>
                 <div>
-                  <div className="text-amber-600 dark:text-amber-400 font-semibold">
+                  <div className="text-amber-700 dark:text-amber-400 font-semibold">
                     Difficult
                   </div>
                   <div className="font-mono-num text-base font-bold text-slate-900 dark:text-slate-100">
@@ -302,7 +306,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
         </section>
 
         {/* 2. Weekly Learning Activity Chart */}
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
               Weekly Learning Activity
@@ -322,8 +326,8 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
                     <div
                       className={`w-full max-w-[32px] rounded-t-md transition-all duration-300 ${
                         day.count > 0
-                          ? 'bg-blue-600 dark:bg-blue-500'
-                          : 'bg-slate-100 dark:bg-slate-800'
+                          ? 'bg-blue-700 dark:bg-blue-500'
+                          : 'bg-stone-200/80 dark:bg-slate-800'
                       }`}
                       style={{ height: day.count > 0 ? `${Math.max(14, barPct)}%` : '8%' }}
                       title={`${day.dateStr}: ${day.count} learning actions`}
@@ -337,7 +341,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
         </section>
 
         {/* 3. Part-Wise Completion Chart */}
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
               Part-wise Completion
@@ -349,31 +353,42 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
             <p className="text-sm text-slate-400 py-6 text-center">No Parts added yet.</p>
           ) : (
             <div className="space-y-3">
-              {metrics.parts.map((part) => (
+              {(showAllParts ? metrics.parts : metrics.parts.slice(0, 12)).map((part) => (
                 <div key={part.partNumber} className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-medium text-slate-800 dark:text-slate-200">
                       Part {part.partNumber}
                     </span>
                     <span className="font-mono-num text-slate-500 dark:text-slate-400">
-                      {part.completedLessons}/{part.totalTargetLessons} lessons ({part.progressPercent}
-                      %)
+                      {part.completedLessons}/{part.totalTargetLessons} lessons (
+                      {part.progressPercent}%)
                     </span>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div className="h-2 w-full rounded-full bg-stone-200/80 dark:bg-slate-800 overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-blue-600 dark:bg-blue-500 transition-all duration-300"
+                      className="h-full rounded-full bg-blue-700 dark:bg-blue-500 transition-all duration-300"
                       style={{ width: `${part.progressPercent}%` }}
                     />
                   </div>
                 </div>
               ))}
+              {metrics.parts.length > 12 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllParts((v) => !v)}
+                  className="w-full py-2 min-h-[44px] sm:min-h-[36px] rounded-lg text-xs font-semibold border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+                >
+                  {showAllParts
+                    ? 'Show fewer parts (Top 12)'
+                    : `Show all ${metrics.parts.length} parts`}
+                </button>
+              )}
             </div>
           )}
         </section>
 
         {/* 4. Known vs Difficult Vocabulary Chart */}
-        <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
               Known vs Difficult Vocabulary
@@ -402,7 +417,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
                           {metrics.knownWords} ({kRatio}%)
                         </span>
                       </div>
-                      <div className="h-3 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div className="h-3 w-full rounded-full bg-stone-200/80 dark:bg-slate-800 overflow-hidden">
                         <div
                           className="h-full rounded-full bg-emerald-500"
                           style={{ width: `${kRatio}%` }}
@@ -419,7 +434,7 @@ export const ProgressTrackerView: React.FC<ProgressTrackerViewProps> = ({
                           {metrics.difficultWords} ({dRatio}%)
                         </span>
                       </div>
-                      <div className="h-3 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div className="h-3 w-full rounded-full bg-stone-200/80 dark:bg-slate-800 overflow-hidden">
                         <div
                           className="h-full rounded-full bg-amber-500"
                           style={{ width: `${dRatio}%` }}

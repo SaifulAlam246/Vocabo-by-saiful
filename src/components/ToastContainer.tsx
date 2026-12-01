@@ -27,7 +27,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
           <div
             key={toast.id}
             role="status"
-            className="pointer-events-auto flex items-start gap-3 px-4 py-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg text-sm text-slate-800 dark:text-slate-100"
+            className="pointer-events-auto flex items-start gap-3 px-4 py-3 rounded-lg bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-700 shadow-lg text-sm text-slate-800 dark:text-slate-100"
           >
             <div className="mt-0.5">{iconMap[toast.type]}</div>
             <p className="flex-1 leading-snug">{toast.message}</p>
