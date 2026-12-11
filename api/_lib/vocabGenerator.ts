@@ -1,14 +1,22 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import {
+  buildApiErrorBody,
   buildSupabaseApiUrl,
   callGeminiWithTimeoutAndRetry,
   cleanEnvValue,
+  extractErrorMessage,
+  extractStatusCode,
   GEMINI_MODEL,
   normalizeSupabaseOrigin,
   verifyAdminFromBearerToken,
   type MinimalRequest,
   type MinimalResponse,
 } from './serverAuth.js';
+import {
+  buildVocabSenseKey,
+  extractCefrTokens,
+  normalizePosDescriptorPreservingLevels,
+} from './vocabIdentity.js';
 
 export {
   buildSupabaseApiUrl,
@@ -55,6 +63,7 @@ export interface WordInputSpec {
   word: string;
   partOfSpeech?: string;
   cefrLevel?: string;
+  senseHint?: string;
 }
 
 const POS_ABBREV_MAP: Record<string, string> = {
@@ -104,6 +113,10 @@ function normalizePartOfSpeechHint(rawPos: string | undefined): string | undefin
   if (!rawPos) return undefined;
   const cleaned = rawPos.trim();
   if (!cleaned) return undefined;
+  if (/\([^)]+\)/.test(cleaned)) {
+    const preserved = normalizePosDescriptorPreservingLevels(cleaned);
+    return preserved || undefined;
+  }
   const parts = cleaned
     .split(/\s*[,/&]\s*/)
     .map((token) => {
@@ -112,6 +125,12 @@ function normalizePartOfSpeechHint(rawPos: string | undefined): string | undefin
     })
     .filter(Boolean);
   return parts.length > 0 ? parts.join(', ') : undefined;
+}
+
+function parseCefrListString(rawCefr: unknown): string | undefined {
+  if (typeof rawCefr !== 'string') return undefined;
+  const tokens = extractCefrTokens(rawCefr).filter((tok) => ALLOWED_CEFR.has(tok));
+  return tokens.length > 0 ? tokens.join(', ') : undefined;
 }
 
 export function parseWordSpecFromString(rawText: string): WordInputSpec | null {
@@ -184,23 +203,26 @@ export function parseWordInputSpec(raw: unknown): WordInputSpec | null {
       typeof rec.partOfSpeech === 'string'
         ? normalizePartOfSpeechHint(rec.partOfSpeech)
         : undefined;
-    const rawCefr =
-      typeof rec.cefrLevel === 'string' ? rec.cefrLevel.trim().toUpperCase() : '';
-    const explicitCefr = ALLOWED_CEFR.has(rawCefr) ? rawCefr : undefined;
+    const explicitCefr = parseCefrListString(rec.cefrLevel);
+    const senseHint =
+      typeof rec.senseHint === 'string' && rec.senseHint.trim()
+        ? rec.senseHint.trim().slice(0, 80)
+        : undefined;
 
     return {
       word: parsedFromWord.word,
       partOfSpeech: explicitPos || parsedFromWord.partOfSpeech,
       cefrLevel: explicitCefr || parsedFromWord.cefrLevel,
+      ...(senseHint ? { senseHint } : {}),
     };
   }
   return null;
 }
 
-function isValidEnglishWordInput(word: string): boolean {
+export function isValidEnglishWordInput(word: string): boolean {
   if (!word || word.length > MAX_WORD_LENGTH) return false;
-  // Allow English letters, spaces (phrasal terms), hyphens, apostrophes, and slashes (e.g. A / An)
-  return /^[A-Za-z][A-Za-z\s'\-/]*$/.test(word);
+  // Allow English letters, spaces (phrasal terms), hyphens, apostrophes, slashes, periods, and US/UK markers
+  return /^[A-Za-z][A-Za-z\s'\-/.,()]*$/.test(word);
 }
 
 
@@ -246,19 +268,17 @@ function validateGeneratedEntry(
     typeof rec.partOfSpeech === 'string' && rec.partOfSpeech.trim()
       ? rec.partOfSpeech.trim()
       : '';
-  const partOfSpeech =
-    generatedPos && generatedPos.toLowerCase() !== 'word'
+  const requestedHasMergedPos =
+    Boolean(requestedSpec.partOfSpeech && /\([^)]+\)/.test(requestedSpec.partOfSpeech));
+  const partOfSpeech = requestedHasMergedPos
+    ? requestedSpec.partOfSpeech!
+    : generatedPos && generatedPos.toLowerCase() !== 'word'
       ? generatedPos
       : requestedSpec.partOfSpeech || 'word';
 
-  const rawCefr =
-    typeof rec.cefrLevel === 'string' ? rec.cefrLevel.trim().toUpperCase() : '';
-  const cefrLevel =
-    requestedSpec.cefrLevel && ALLOWED_CEFR.has(requestedSpec.cefrLevel)
-      ? requestedSpec.cefrLevel
-      : ALLOWED_CEFR.has(rawCefr)
-        ? rawCefr
-        : 'B2';
+  const parsedRequestedCefr = parseCefrListString(requestedSpec.cefrLevel);
+  const parsedGeneratedCefr = parseCefrListString(rec.cefrLevel);
+  const cefrLevel = parsedRequestedCefr || parsedGeneratedCefr || 'B2';
 
   const banglaMeaning =
     typeof rec.banglaMeaning === 'string' ? rec.banglaMeaning.trim() : '';
@@ -332,6 +352,7 @@ function buildVocabPrompt(specs: WordInputSpec[], includeStorySections: boolean)
       const hints: string[] = [];
       if (spec.partOfSpeech) hints.push(`part of speech: ${spec.partOfSpeech}`);
       if (spec.cefrLevel) hints.push(`CEFR level: ${spec.cefrLevel}`);
+      if (spec.senseHint) hints.push(`specific sense: ${spec.senseHint}`);
       return hints.length > 0
         ? `${idx + 1}. ${spec.word} (${hints.join('; ')})`
         : `${idx + 1}. ${spec.word}`;
@@ -344,10 +365,10 @@ function buildVocabPrompt(specs: WordInputSpec[], includeStorySections: boolean)
     '',
     'For EACH entry in "entries":',
     '- word: clean capitalized headword.',
-    '- partOfSpeech: lowercase primary POS (preserve requested POS if specified).',
-    '- cefrLevel: A1/A2/B1/B2/C1/C2 (preserve requested CEFR if specified).',
-    '- banglaMeaning: clear, natural everyday Bangla meaning.',
-    '- exampleSentence: natural English sentence using the word in that exact POS.',
+    '- partOfSpeech: lowercase POS (if multiple POS/CEFR facets are requested, preserve the full merged descriptor cleanly).',
+    '- cefrLevel: A1/A2/B1/B2/C1/C2 (preserve all requested CEFR level(s) when specified).',
+    '- banglaMeaning: clear, natural everyday Bangla meaning matching the requested POS, CEFR, and distinct sense(s) (cover every listed POS if multiple are given).',
+    '- exampleSentence: natural English sentence using the word clearly in its primary requested POS and sense.',
     '- banglaTranslation: idiomatic Bangla translation of exampleSentence.',
     '- synonyms: 3-5 English synonyms/equivalents (non-empty) with concise Bangla meanings.',
     '- antonyms: 2-4 English antonyms/contrasting expressions (non-empty) with concise Bangla meanings.',
@@ -356,10 +377,10 @@ function buildVocabPrompt(specs: WordInputSpec[], includeStorySections: boolean)
   if (includeStorySections) {
     lines.push(
       '',
-      'Story sections using ALL 10 words:',
-      '- story: cohesive short English story (130-185 words) using all 10 target words highlighted with **word**.',
+      `Story sections using ALL ${specs.length} word(s):`,
+      `- story: cohesive short English story (${specs.length <= 4 ? '60-120' : '130-185'} words) using all ${specs.length} target word(s) highlighted with **word**.`,
       '- banglaSummary: natural complete Bangla summary (বাংলা সারাংশ) of the story.',
-      '- storyWordReview: 10 items in order ({word, meaning: concise Bangla meaning, usage: 1-sentence English usage note in the story}).'
+      `- storyWordReview: ${specs.length} items in order ({word, meaning: concise Bangla meaning, usage: 1-sentence English usage note in the story}).`
     );
   }
 
@@ -475,9 +496,10 @@ const FULL_LESSON_RESPONSE_SCHEMA = {
   required: ['entries', 'story', 'banglaSummary', 'storyWordReview'],
 };
 
-async function generateVocabWithGemini(
+export async function generateVocabWithGemini(
   specs: WordInputSpec[],
-  includeStorySections: boolean
+  includeStorySections: boolean,
+  options?: { maxRetries?: number }
 ): Promise<GeneratedLessonBatch> {
   const response = await callGeminiWithTimeoutAndRetry(
     {
@@ -495,7 +517,8 @@ async function generateVocabWithGemini(
     },
     {
       timeoutMs: includeStorySections ? 55_000 : 25_000,
-      maxRetries: 1,
+      maxRetries: options?.maxRetries ?? 1,
+      retryOnRateLimitOrOverload: false,
       operationName: 'Vocabulary generation',
     }
   );
@@ -630,14 +653,20 @@ export async function handleGenerateVocabRequest(
 ): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
-    res.status(405).json({ error: 'Method not allowed. Use POST.' });
+    res.status(405).json(
+      buildApiErrorBody('Method not allowed. Use POST.', { code: 'METHOD_NOT_ALLOWED' })
+    );
     return;
   }
 
   try {
     const authCheck = await verifyAdminFromBearerToken(req.headers);
     if (!authCheck.ok) {
-      res.status(authCheck.status).json({ error: authCheck.error });
+      res.status(authCheck.status).json(
+        buildApiErrorBody(authCheck.error, {
+          code: authCheck.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        })
+      );
       return;
     }
 
@@ -646,7 +675,9 @@ export async function handleGenerateVocabRequest(
       try {
         rawBody = JSON.parse(rawBody);
       } catch {
-        res.status(400).json({ error: 'Invalid JSON request body.' });
+        res.status(400).json(
+          buildApiErrorBody('Invalid JSON request body.', { code: 'INVALID_JSON' })
+        );
         return;
       }
     }
@@ -658,7 +689,9 @@ export async function handleGenerateVocabRequest(
 
     const mode = body.mode === 'single' ? 'single' : 'batch';
     if (!Array.isArray(body.words)) {
-      res.status(400).json({ error: 'Request must include a "words" array.' });
+      res.status(400).json(
+        buildApiErrorBody('Request must include a "words" array.', { code: 'VALIDATION_ERROR' })
+      );
       return;
     }
 
@@ -667,24 +700,32 @@ export async function handleGenerateVocabRequest(
       .filter((spec): spec is WordInputSpec => Boolean(spec && spec.word));
 
     if (mode === 'batch' && parsedSpecs.length !== 10) {
-      res.status(400).json({
-        error: `Please provide exactly 10 English words (received ${parsedSpecs.length}).`,
-      });
+      res.status(400).json(
+        buildApiErrorBody(
+          `Please provide exactly 10 English words (received ${parsedSpecs.length}).`,
+          { code: 'VALIDATION_ERROR' }
+        )
+      );
       return;
     }
 
     if (mode === 'single' && parsedSpecs.length !== 1) {
-      res.status(400).json({
-        error: 'Single regeneration requires exactly 1 English word.',
-      });
+      res.status(400).json(
+        buildApiErrorBody('Single regeneration requires exactly 1 English word.', {
+          code: 'VALIDATION_ERROR',
+        })
+      );
       return;
     }
 
     for (const spec of parsedSpecs) {
       if (!isValidEnglishWordInput(spec.word)) {
-        res.status(400).json({
-          error: `Invalid English word "${spec.word}". Use English letters only (max ${MAX_WORD_LENGTH} characters).`,
-        });
+        res.status(400).json(
+          buildApiErrorBody(
+            `Invalid English word "${spec.word}". Use English letters only (max ${MAX_WORD_LENGTH} characters).`,
+            { code: 'VALIDATION_ERROR' }
+          )
+        );
         return;
       }
     }
@@ -692,19 +733,23 @@ export async function handleGenerateVocabRequest(
     if (mode === 'batch') {
       const seen = new Set<string>();
       for (const spec of parsedSpecs) {
-        const lower = spec.word.toLowerCase();
-        if (seen.has(lower)) {
-          res.status(400).json({
-            error: `Duplicate word "${spec.word}" found in your 10-word list. Provide 10 distinct English words.`,
-          });
+        const key = buildVocabSenseKey(spec);
+        if (seen.has(key)) {
+          res.status(400).json(
+            buildApiErrorBody(
+              `Duplicate word entry "${spec.word}" found in your 10-word list. Provide 10 distinct entries.`,
+              { code: 'VALIDATION_ERROR' }
+            )
+          );
           return;
         }
-        seen.add(lower);
+        seen.add(key);
       }
     }
 
     const generated = await generateVocabWithGemini(parsedSpecs, mode === 'batch');
     res.status(200).json({
+      success: true,
       model: GEMINI_MODEL,
       entries: generated.entries,
       ...(mode === 'batch'
@@ -716,16 +761,12 @@ export async function handleGenerateVocabRequest(
         : {}),
     });
   } catch (err) {
-    const statusCode =
-      typeof (err as { statusCode?: unknown })?.statusCode === 'number'
-        ? (err as { statusCode: number }).statusCode
-        : typeof (err as { status?: unknown })?.status === 'number'
-          ? (err as { status: number }).status
-          : 500;
-    const message =
-      err instanceof Error ? err.message : 'Failed to generate vocabulary notes.';
-    res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
-      error: message,
-    });
+    const statusCode = extractStatusCode(err, 500);
+    const message = extractErrorMessage(err, 'Failed to generate vocabulary notes.');
+    res.status(statusCode).json(
+      buildApiErrorBody(message, {
+        code: statusCode === 504 ? 'UPSTREAM_TIMEOUT' : 'GENERATION_FAILED',
+      })
+    );
   }
 }

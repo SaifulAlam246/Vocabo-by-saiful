@@ -16,6 +16,7 @@ import {
   fetchAdminRegisteredUsers,
   removeRegisteredUserByAdmin,
 } from '../services/supabaseAuthService';
+import { extractCaughtErrorMessage } from '../utils/apiResponse';
 import { ConfirmModal } from './ConfirmModal';
 
 interface AdminUserManagementProps {
@@ -68,7 +69,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
         setAdminCount(res.adminCount);
         setVerifiedCount(res.verifiedCount);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to load registered users.');
+        setError(extractCaughtErrorMessage(err, 'Unable to load registered users.'));
       } finally {
         setLoading(false);
       }
@@ -101,7 +102,7 @@ export const AdminUserManagement: React.FC<AdminUserManagementProps> = ({
     } catch (err) {
       onShowToast(
         'error',
-        err instanceof Error ? err.message : 'Failed to remove user account.'
+        extractCaughtErrorMessage(err, 'Failed to remove user account.')
       );
     } finally {
       setDeletingId(null);

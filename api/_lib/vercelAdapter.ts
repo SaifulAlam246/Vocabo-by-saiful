@@ -1,8 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { MinimalRequest, MinimalResponse } from './serverAuth.js';
+import {
+  buildApiErrorBody,
+  extractStatusCode,
+  type MinimalRequest,
+  type MinimalResponse,
+} from './serverAuth.js';
 
 export interface VercelRequest extends IncomingMessage {
   body?: unknown;
+  query?: Record<string, string | string[] | undefined>;
 }
 
 export interface VercelResponse extends ServerResponse {
@@ -11,11 +17,34 @@ export interface VercelResponse extends ServerResponse {
 }
 
 export function wrapMinimalResponse(res: VercelResponse): MinimalResponse {
+  let currentStatus = 200;
+
+  const ensureJsonHeaders = () => {
+    if (!res.headersSent) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+    }
+  };
+
   if (typeof res.status === 'function' && typeof res.json === 'function') {
-    return res as unknown as MinimalResponse;
+    const wrappedExpressStyle: MinimalResponse = {
+      setHeader(name: string, value: string) {
+        res.setHeader(name, value);
+      },
+      status(code: number) {
+        currentStatus = code;
+        res.status!(code);
+        return wrappedExpressStyle;
+      },
+      json(payload: unknown) {
+        ensureJsonHeaders();
+        res.status!(currentStatus);
+        res.json!(payload);
+      },
+    };
+    return wrappedExpressStyle;
   }
 
-  let currentStatus = 200;
   const wrapped: MinimalResponse = {
     setHeader(name: string, value: string) {
       res.setHeader(name, value);
@@ -28,7 +57,7 @@ export function wrapMinimalResponse(res: VercelResponse): MinimalResponse {
     json(payload: unknown) {
       if (!res.headersSent) {
         res.statusCode = currentStatus;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        ensureJsonHeaders();
       }
       res.end(JSON.stringify(payload));
     },
@@ -40,7 +69,7 @@ export async function readRawRequestBody(req: VercelRequest): Promise<unknown> {
   if (req.body !== undefined) {
     return req.body;
   }
-  if (req.method !== 'POST' && req.method !== 'PUT' && req.method !== 'PATCH') {
+  if (req.method !== 'POST' && req.method !== 'PUT' && req.method !== 'PATCH' && req.method !== 'DELETE') {
     return undefined;
   }
 
@@ -71,22 +100,24 @@ export async function runVercelHandler(
     await handler(
       {
         method: req.method,
+        url: req.url,
+        query: req.query,
         headers: req.headers,
         body,
       },
       minimalRes
     );
   } catch (err) {
-    const statusCode =
-      typeof (err as { statusCode?: unknown })?.statusCode === 'number'
-        ? (err as { statusCode: number }).statusCode
-        : 500;
-    const message =
-      err instanceof Error ? err.message : `Unexpected server error in ${routeLabel}.`;
+    const statusCode = extractStatusCode(err, 500);
     if (!res.headersSent) {
-      minimalRes.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
-        error: message,
-      });
+      minimalRes
+        .status(statusCode)
+        .json(
+          buildApiErrorBody(err, {
+            code: statusCode === 413 ? 'PAYLOAD_TOO_LARGE' : 'INTERNAL_ERROR',
+            fallback: `Unexpected server error in ${routeLabel}.`,
+          })
+        );
     }
   }
 }

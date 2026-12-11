@@ -43,18 +43,31 @@ import {
 import {
   AuthRateLimitError,
   clearSignupCooldown,
+  fetchAdminRegisteredUsers,
   formatAuthCallbackErrorMessage,
   formatGoogleAuthErrorMessage,
   formatRateLimitMessage,
   GENERIC_PASSWORD_RESET_MESSAGE,
   inspectAuthCallbackFromLocation,
   loadSignupCooldown,
+  removeRegisteredUserByAdmin,
   saveSignupCooldown,
   signInWithGoogleAccountPopup,
   validateEmailFormat,
   validatePasswordConfirmation,
   validatePasswordStrength,
 } from '../services/supabaseAuthService';
+import {
+  ApiResponseError,
+  extractApiErrorMessage,
+  extractCaughtErrorMessage,
+  parseJsonApiResponse,
+} from './apiResponse';
+import {
+  MAX_SESSION_DURATION_DAYS as API_MAX_SESSION_DURATION_DAYS,
+  MAX_SESSION_DURATION_MS as API_MAX_SESSION_DURATION_MS,
+  SESSION_EXPIRED_MESSAGE as API_SESSION_EXPIRED_MESSAGE,
+} from '../../api/_lib/sessionPolicy';
 import {
   AuthCallbackView,
   ForgotPasswordView,
@@ -1601,6 +1614,204 @@ async function runTests(): Promise<void> {
         ),
         `Forbidden private secret reference found in client source ${filePath}`
       );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 17. Production API Error Parsing, [object Object] Prevention & NodeNext ESM Hygiene
+  // -------------------------------------------------------------------------
+  {
+    // 17a. Verify server sessionPolicy constants stay synchronized with client sessionLifetime
+    assert.equal(API_MAX_SESSION_DURATION_DAYS, 30);
+    assert.equal(API_MAX_SESSION_DURATION_MS, MAX_SESSION_DURATION_MS);
+    assert.equal(API_SESSION_EXPIRED_MESSAGE, SESSION_EXPIRED_MESSAGE);
+
+    // 17b. Verify nested gateway object errors & raw [object Object] strings never reach UI
+    assert.equal(
+      extractApiErrorMessage(
+        { error: { code: '500', message: 'A server error has occurred' } },
+        'Fallback'
+      ),
+      'A server error has occurred'
+    );
+    assert.equal(
+      extractApiErrorMessage(
+        { success: false, error: { message: 'Unable to load users.' } },
+        'Fallback'
+      ),
+      'Unable to load users.'
+    );
+    assert.equal(
+      extractApiErrorMessage(
+        { errorDetail: { message: 'Supabase Auth Admin API refused request.' } },
+        'Fallback'
+      ),
+      'Supabase Auth Admin API refused request.'
+    );
+    assert.equal(extractApiErrorMessage('[object Object]', 'Safe Fallback'), 'Safe Fallback');
+    assert.equal(extractCaughtErrorMessage(new Error('[object Object]'), 'Safe Caught'), 'Safe Caught');
+    assert.equal(
+      extractCaughtErrorMessage({ error: { message: 'Readable nested object error' } }, 'Safe Caught'),
+      'Readable nested object error'
+    );
+
+    // 17c. Verify parseJsonApiResponse catches HTTP 200 SPA HTML and cookie-check HTML cleanly
+    const htmlSpaRes = new Response('<!doctype html><html><body>SPA</body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
+    await assert.rejects(
+      () => parseJsonApiResponse(htmlSpaRes, '/api/practice-studio/generate'),
+      (err: unknown) =>
+        err instanceof ApiResponseError &&
+        err.isHtmlResponse === true &&
+        err.message.includes('returned HTML instead of JSON (HTTP 200)')
+    );
+
+    const cookieCheckHtmlRes = new Response(
+      '<html><body>Enabling cookies... <form action="/__cookie_check"></form></body></html>',
+      { status: 200, headers: { 'content-type': 'text/html' } }
+    );
+    await assert.rejects(
+      () => parseJsonApiResponse(cookieCheckHtmlRes, '/api/admin/users'),
+      (err: unknown) =>
+        err instanceof ApiResponseError &&
+        err.isHtmlResponse === true &&
+        err.message.includes('authentication cookie check')
+    );
+
+    // 17d. Verify fetchAdminRegisteredUsers & removeRegisteredUserByAdmin reject cleanly without "[object Object]"
+    const prevFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            success: false,
+            error: { code: '500', message: 'A server error has occurred' },
+          }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        )) as typeof fetch;
+
+      await assert.rejects(
+        () => fetchAdminRegisteredUsers({ page: 1 }, { getToken: async () => 'jwt_admin' }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'A server error has occurred' &&
+          !err.message.includes('[object Object]')
+      );
+
+      await assert.rejects(
+        () =>
+          removeRegisteredUserByAdmin('00000000-0000-4000-8000-000000000002', {
+            getToken: async () => 'jwt_admin',
+          }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message === 'A server error has occurred' &&
+          !err.message.includes('[object Object]')
+      );
+
+      // Empty user list returns clean zero counts
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            users: [],
+            total: 0,
+            page: 1,
+            perPage: 50,
+            totalPages: 1,
+            adminCount: 0,
+            verifiedCount: 0,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )) as typeof fetch;
+
+      const emptyList = await fetchAdminRegisteredUsers(
+        { page: 1 },
+        { getToken: async () => 'jwt_admin' }
+      );
+      assert.equal(emptyList.users.length, 0);
+      assert.equal(emptyList.total, 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+
+    // 17e. Verify handleAdminUsersRequest sanitizes upstream Supabase HTML/JSON errors cleanly
+    const prevEnvUrl = process.env.SUPABASE_URL;
+    const prevEnvKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_URL = 'https://demo.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'demo-service-role-secret-for-test';
+    try {
+      const upstreamHtmlFailRes = createMockRes();
+      await handleAdminUsersRequest(
+        { method: 'GET', url: '/api/admin/users?page=1', headers: { authorization: 'Bearer a' } },
+        upstreamHtmlFailRes.res,
+        {
+          verifyAdmin: async () => ({
+            ok: true,
+            userId: '00000000-0000-4000-8000-000000000001',
+            email: 'admin@example.com',
+            token: 'a',
+            supabaseOrigin: 'https://demo.supabase.co',
+            supabaseAnonKey: 'anon',
+          }),
+          fetchImpl: (async (url: string | URL | Request) => {
+            const urlStr = String(url);
+            if (urlStr.includes('admin_users')) {
+              return new Response(JSON.stringify([{ user_id: '00000000-0000-4000-8000-000000000001', role: 'admin' }]), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+            return new Response('<html><body>Bad Gateway</body></html>', {
+              status: 502,
+              headers: { 'content-type': 'text/html' },
+            });
+          }) as typeof fetch,
+        }
+      );
+      assert.equal(upstreamHtmlFailRes.getStatus(), 502);
+      const body502 = upstreamHtmlFailRes.getBody() as Record<string, unknown>;
+      assert.equal(body502.success, false);
+      assert.equal(typeof body502.error, 'string');
+      assert.ok(!(body502.error as string).includes('<html>'));
+      assert.ok(!(body502.error as string).includes('[object Object]'));
+    } finally {
+      if (prevEnvUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevEnvUrl;
+      if (prevEnvKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevEnvKey;
+    }
+
+    // 17f. Static NodeNext ESM hygiene guard across all files in api/
+    const collectApiTsFiles = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectApiTsFiles(full));
+        else if (entry.name.endsWith('.ts')) out.push(full);
+      }
+      return out;
+    };
+
+    const apiFiles = collectApiTsFiles(path.resolve(process.cwd(), 'api'));
+    assert.ok(apiFiles.length >= 16);
+    const relativeImportExportRe = /(?:from|import)\s+['"](\.\.?\/[^'"]+)['"]/g;
+    for (const apiFile of apiFiles) {
+      const src = fs.readFileSync(apiFile, 'utf8');
+      assert.ok(
+        !/['"][^'"]*\/src\//.test(src),
+        `Forbidden import referencing src/ found in serverless module ${apiFile}`
+      );
+      let match: RegExpExecArray | null;
+      while ((match = relativeImportExportRe.exec(src)) !== null) {
+        const spec = match[1];
+        assert.ok(
+          spec.endsWith('.js'),
+          `Relative import/export "${spec}" in ${apiFile} must end with ".js" for NodeNext ESM compatibility`
+        );
+      }
     }
   }
 

@@ -1,6 +1,9 @@
 import {
+  buildApiErrorBody,
   buildSupabaseApiUrl,
   cleanEnvValue,
+  extractErrorMessage,
+  extractUpstreamErrorMessage,
   getClientIp,
   normalizeSupabaseOrigin,
   SlidingWindowRateLimiter,
@@ -164,7 +167,9 @@ export async function handleAdminUsersRequest(
   const method = (req.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'DELETE') {
     res.setHeader?.('Allow', 'GET, DELETE');
-    res.status(405).json({ error: 'Method not allowed. Use GET or DELETE.' });
+    res.status(405).json(
+      buildApiErrorBody('Method not allowed. Use GET or DELETE.', { code: 'METHOD_NOT_ALLOWED' })
+    );
     return;
   }
 
@@ -172,22 +177,29 @@ export async function handleAdminUsersRequest(
     const verifyAdmin = options?.verifyAdmin ?? verifyAdminFromBearerToken;
     const authCheck = await verifyAdmin(req.headers);
     if (!authCheck.ok) {
-      res.status(authCheck.status).json({ error: authCheck.error });
+      res.status(authCheck.status).json(
+        buildApiErrorBody(authCheck.error, {
+          code: authCheck.status === 401 ? 'UNAUTHORIZED' : authCheck.status === 403 ? 'FORBIDDEN' : 'AUTH_UNAVAILABLE',
+        })
+      );
       return;
     }
 
     const rate = adminUsersLimiter.check(`${authCheck.userId}:${getClientIp(req)}`);
     if (!rate.allowed) {
       res.setHeader?.('Retry-After', String(rate.retryAfterSeconds));
-      res.status(429).json({
-        error: `Too many user-management requests. Retry in ${rate.retryAfterSeconds}s.`,
-      });
+      res.status(429).json(
+        buildApiErrorBody(
+          `Too many user-management requests. Retry in ${rate.retryAfterSeconds}s.`,
+          { code: 'RATE_LIMITED' }
+        )
+      );
       return;
     }
 
     const config = getServerSupabaseAdminConfig();
     if (!config.ok) {
-      res.status(config.status).json({ error: config.error });
+      res.status(config.status).json(buildApiErrorBody(config.error, { code: 'CONFIG_ERROR' }));
       return;
     }
 
@@ -243,9 +255,20 @@ export async function handleAdminUsersRequest(
 
         if (!listRes.ok) {
           const errText = await listRes.text().catch(() => '');
-          res.status(502).json({
-            error: errText || 'Failed to load registered users from Supabase Auth Admin API.',
-          });
+          const safeMsg = extractUpstreamErrorMessage(
+            errText,
+            'Failed to load registered users from Supabase Auth Admin API.'
+          );
+          const mappedStatus =
+            listRes.status === 401 || listRes.status === 403 ? 503 : 502;
+          res.status(mappedStatus).json(
+            buildApiErrorBody(
+              mappedStatus === 503
+                ? `Supabase Admin API authorization failed: ${safeMsg}`
+                : safeMsg,
+              { code: 'SUPABASE_ADMIN_LIST_FAILED' }
+            )
+          );
           return;
         }
 
@@ -269,6 +292,7 @@ export async function handleAdminUsersRequest(
 
       const result = filterAndPaginateSanitizedUsers(collected, search, page, perPage);
       res.status(200).json({
+        success: true,
         ...result,
         adminCount: collected.filter((u) => u.isAdmin).length,
         verifiedCount: collected.filter((u) => u.isVerified).length,
@@ -282,7 +306,9 @@ export async function handleAdminUsersRequest(
       try {
         rawBody = JSON.parse(rawBody);
       } catch {
-        res.status(400).json({ error: 'Invalid JSON request body.' });
+        res.status(400).json(
+          buildApiErrorBody('Invalid JSON request body.', { code: 'INVALID_JSON' })
+        );
         return;
       }
     }
@@ -297,15 +323,22 @@ export async function handleAdminUsersRequest(
 
     const targetUserId = candidateUserId.trim();
     if (!isValidUuid(targetUserId)) {
-      res.status(400).json({ error: 'A valid Supabase Auth User ID (UUID) is required.' });
+      res.status(400).json(
+        buildApiErrorBody('A valid Supabase Auth User ID (UUID) is required.', {
+          code: 'INVALID_USER_ID',
+        })
+      );
       return;
     }
 
     // 1. Prevent an admin from deleting their own account
     if (targetUserId.toLowerCase() === authCheck.userId.toLowerCase()) {
-      res.status(403).json({
-        error: 'Safety block: You cannot delete your own active Administrator account.',
-      });
+      res.status(403).json(
+        buildApiErrorBody(
+          'Safety block: You cannot delete your own active Administrator account.',
+          { code: 'SELF_DELETE_BLOCKED' }
+        )
+      );
       return;
     }
 
@@ -320,9 +353,12 @@ export async function handleAdminUsersRequest(
     });
 
     if (!targetAdminRes.ok) {
-      res.status(503).json({
-        error: 'Unable to verify target user admin protection status before removal.',
-      });
+      res.status(503).json(
+        buildApiErrorBody(
+          'Unable to verify target user admin protection status before removal.',
+          { code: 'ADMIN_CHECK_UNAVAILABLE' }
+        )
+      );
       return;
     }
 
@@ -331,10 +367,12 @@ export async function handleAdminUsersRequest(
       role?: string;
     }>;
     if (Array.isArray(targetAdminRows) && targetAdminRows.length > 0) {
-      res.status(403).json({
-        error:
+      res.status(403).json(
+        buildApiErrorBody(
           'Safety block: Protected Administrator accounts cannot be deleted through User Management.',
-      });
+          { code: 'ADMIN_DELETE_BLOCKED' }
+        )
+      );
       return;
     }
 
@@ -353,27 +391,38 @@ export async function handleAdminUsersRequest(
     });
 
     if (deleteRes.status === 404) {
-      res.status(404).json({ error: 'User account not found or already deleted.' });
+      res.status(404).json(
+        buildApiErrorBody('User account not found or already deleted.', {
+          code: 'USER_NOT_FOUND',
+        })
+      );
       return;
     }
 
     if (!deleteRes.ok) {
       const errText = await deleteRes.text().catch(() => '');
-      res.status(502).json({
-        error: errText || 'Failed to delete user account from Supabase Auth.',
-      });
+      const safeMsg = extractUpstreamErrorMessage(
+        errText,
+        'Failed to delete user account from Supabase Auth.'
+      );
+      res.status(502).json(
+        buildApiErrorBody(safeMsg, { code: 'SUPABASE_ADMIN_DELETE_FAILED' })
+      );
       return;
     }
 
     res.status(200).json({
+      success: true,
       deletedUserId: targetUserId,
       sharedContentPreserved: true,
       message:
         'User account permanently removed from Supabase Auth. Shared vocabulary, lessons, stories, and sentence structures were preserved.',
     });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Unexpected server error in admin user management.';
-    res.status(500).json({ error: message });
+    const message = extractErrorMessage(
+      err,
+      'Unexpected server error in admin user management.'
+    );
+    res.status(500).json(buildApiErrorBody(message, { code: 'INTERNAL_ERROR' }));
   }
 }

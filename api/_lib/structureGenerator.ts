@@ -1,5 +1,6 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import {
+  buildApiErrorBody,
   callGeminiWithTimeoutAndRetry,
   extractErrorMessage,
   extractStatusCode,
@@ -493,14 +494,20 @@ export async function handleGenerateStructureRequest(
 ): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
-    res.status(405).json({ error: 'Method not allowed. Use POST.' });
+    res.status(405).json(
+      buildApiErrorBody('Method not allowed. Use POST.', { code: 'METHOD_NOT_ALLOWED' })
+    );
     return;
   }
 
   try {
     const authCheck = await verifyAdminFromBearerToken(req.headers);
     if (!authCheck.ok) {
-      res.status(authCheck.status).json({ error: authCheck.error });
+      res.status(authCheck.status).json(
+        buildApiErrorBody(authCheck.error, {
+          code: authCheck.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        })
+      );
       return;
     }
 
@@ -509,7 +516,9 @@ export async function handleGenerateStructureRequest(
       try {
         rawBody = JSON.parse(rawBody);
       } catch {
-        res.status(400).json({ error: 'Invalid JSON request body.' });
+        res.status(400).json(
+          buildApiErrorBody('Invalid JSON request body.', { code: 'INVALID_JSON' })
+        );
         return;
       }
     }
@@ -521,9 +530,12 @@ export async function handleGenerateStructureRequest(
 
     const pattern = normalizePatternInput(body.pattern);
     if (!isValidPatternInput(pattern)) {
-      res.status(400).json({
-        error: `Please provide a valid English sentence structure pattern (2-${MAX_PATTERN_LENGTH} characters), e.g. "I want to + V1".`,
-      });
+      res.status(400).json(
+        buildApiErrorBody(
+          `Please provide a valid English sentence structure pattern (2-${MAX_PATTERN_LENGTH} characters), e.g. "I want to + V1".`,
+          { code: 'VALIDATION_ERROR' }
+        )
+      );
       return;
     }
 
@@ -546,12 +558,17 @@ export async function handleGenerateStructureRequest(
     const structure = await generateStructureWithGemini(pattern, activeCategories);
 
     res.status(200).json({
+      success: true,
       model: GEMINI_MODEL,
       structure,
     });
   } catch (err) {
     const statusCode = extractStatusCode(err, 500);
     const message = extractErrorMessage(err, 'Failed to generate sentence structure.');
-    res.status(statusCode).json({ error: message });
+    res.status(statusCode).json(
+      buildApiErrorBody(message, {
+        code: statusCode === 504 ? 'UPSTREAM_TIMEOUT' : 'GENERATION_FAILED',
+      })
+    );
   }
 }

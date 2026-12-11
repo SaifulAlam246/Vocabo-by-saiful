@@ -1,9 +1,10 @@
-import { MAX_SESSION_DURATION_DAYS } from '../../src/lib/sessionLifetime';
+import { MAX_SESSION_DURATION_DAYS } from './sessionPolicy.js';
 import {
+  buildApiErrorBody,
   MinimalRequest,
   MinimalResponse,
   verifyAuthenticatedUserFromBearerToken,
-} from './serverAuth';
+} from './serverAuth.js';
 
 export async function handleSessionValidationRequest(
   req: MinimalRequest,
@@ -15,7 +16,7 @@ export async function handleSessionValidationRequest(
 ): Promise<void> {
   if (req.method !== 'GET') {
     res.setHeader?.('Allow', 'GET');
-    res.status(405).json({ error: 'Method not allowed. Use GET.' });
+    res.status(405).json(buildApiErrorBody('Method not allowed. Use GET.', { code: 'METHOD_NOT_ALLOWED' }));
     return;
   }
 
@@ -26,12 +27,15 @@ export async function handleSessionValidationRequest(
     res.status(authResult.status).json({
       valid: false,
       expired: Boolean(authResult.expired),
-      error: authResult.error,
+      ...buildApiErrorBody(authResult.error, {
+        code: authResult.expired ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
+      }),
     });
     return;
   }
 
   res.status(200).json({
+    success: true,
     valid: true,
     expired: false,
     userId: authResult.userId,

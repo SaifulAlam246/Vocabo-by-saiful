@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabaseClient';
 import { StoryReviewItem, TermMeaning } from '../types/vocab';
+import { parseJsonApiResponse } from '../utils/apiResponse';
 
 export interface WordInputSpec {
   word: string;
@@ -263,42 +264,7 @@ interface GenerateVocabApiPayload {
 }
 
 async function parseApiResponsePayload(res: Response): Promise<GenerateVocabApiPayload> {
-  const rawText = await res.text();
-  const trimmed = rawText.trim();
-
-  if (!trimmed) {
-    throw new Error(
-      `The AI generator API returned an empty response (HTTP ${res.status}).`
-    );
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    const looksLikeHtml = trimmed.startsWith('<') || /<!doctype html/i.test(trimmed);
-    if (looksLikeHtml) {
-      throw new Error(
-        `API route /api/admin/generate-vocab returned HTML instead of JSON (HTTP ${res.status}). Ensure the backend API route is running and not rewritten to index.html.`
-      );
-    }
-    throw new Error(
-      `API route /api/admin/generate-vocab returned invalid JSON (HTTP ${res.status}): ${trimmed.slice(0, 140)}`
-    );
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(
-      `API route /api/admin/generate-vocab returned an unexpected JSON shape (HTTP ${res.status}).`
-    );
-  }
-
-  const payload = parsed as GenerateVocabApiPayload;
-  if (!res.ok) {
-    throw new Error(payload.error || `AI generation failed (HTTP ${res.status}).`);
-  }
-
-  return payload;
+  return parseJsonApiResponse<GenerateVocabApiPayload>(res, '/api/admin/generate-vocab');
 }
 
 function mapRawEntryToAiItem(raw: unknown, idx: number): AiGeneratedVocabItem {
@@ -374,8 +340,10 @@ export async function generateBatchVocabularyNotes(
     '/api/admin/generate-vocab',
     {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
@@ -444,8 +412,10 @@ export async function regenerateSingleVocabularyNote(
     '/api/admin/generate-vocab',
     {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({

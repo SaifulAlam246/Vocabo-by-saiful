@@ -1,5 +1,5 @@
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
-import { emitSessionExpiredEvent, SESSION_EXPIRED_MESSAGE } from '../lib/sessionLifetime';
+import { ApiResponseError, parseJsonApiResponse } from '../utils/apiResponse';
 import {
   SentenceDifficulty,
   SentencePracticeType,
@@ -59,15 +59,7 @@ export interface PracticeAiEvaluationResult {
   correctedExample?: string;
 }
 
-export class ApiResponseError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = 'ApiResponseError';
-    this.status = status;
-  }
-}
+export { ApiResponseError };
 
 async function fetchWithTimeout(
   url: string,
@@ -132,56 +124,6 @@ export async function getUserBearerTokenForAi(): Promise<string | null> {
   return data.session.access_token;
 }
 
-async function parseJsonApiResponse<T>(res: Response, routeLabel: string): Promise<T> {
-  const rawText = await res.text();
-  const trimmed = rawText.trim();
-
-  if (!trimmed) {
-    throw new ApiResponseError(
-      `API route ${routeLabel} returned an empty response (HTTP ${res.status}).`,
-      res.status
-    );
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    const looksLikeHtml = trimmed.startsWith('<') || /<!doctype html/i.test(trimmed);
-    if (looksLikeHtml) {
-      throw new ApiResponseError(
-        `API route ${routeLabel} returned HTML instead of JSON (HTTP ${res.status}). Ensure the backend API server is running.`,
-        res.status
-      );
-    }
-    throw new ApiResponseError(
-      `API route ${routeLabel} returned invalid JSON (HTTP ${res.status}).`,
-      res.status
-    );
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new ApiResponseError(
-      `API route ${routeLabel} returned an unexpected JSON shape (HTTP ${res.status}).`,
-      res.status
-    );
-  }
-
-  const record = parsed as Record<string, unknown>;
-  if (!res.ok) {
-    const msg =
-      typeof record.error === 'string' && record.error.trim()
-        ? record.error.trim()
-        : `Request to ${routeLabel} failed (HTTP ${res.status}).`;
-    if (res.status === 401 && (record.expired === true || msg === SESSION_EXPIRED_MESSAGE)) {
-      emitSessionExpiredEvent();
-    }
-    throw new ApiResponseError(msg, res.status);
-  }
-
-  return parsed as T;
-}
-
 function makeTempId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -202,8 +144,10 @@ export async function generateSentenceStructureWithAi(
     '/api/admin/generate-structure',
     {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'application/json',
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
@@ -294,6 +238,7 @@ export async function evaluateSentenceAnswerWithAi(
   const token = await getUserBearerTokenForAi();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -303,6 +248,7 @@ export async function evaluateSentenceAnswerWithAi(
     '/api/sentence-practice/evaluate',
     {
       method: 'POST',
+      credentials: 'same-origin',
       headers,
       body: JSON.stringify(input),
     },

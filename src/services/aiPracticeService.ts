@@ -9,8 +9,8 @@ import {
   PracticeExerciseType,
   PracticeQuestion,
 } from '../types/practiceStudio';
-import { ApiResponseError, getUserBearerTokenForAi } from './aiSentenceService';
-import { emitSessionExpiredEvent, SESSION_EXPIRED_MESSAGE } from '../lib/sessionLifetime';
+import { getUserBearerTokenForAi } from './aiSentenceService';
+import { ApiResponseError, parseJsonApiResponse } from '../utils/apiResponse';
 
 export interface PracticeGeneratePayloadInput {
   category: PracticeCategory;
@@ -88,56 +88,6 @@ async function fetchWithTimeout(
   }
 }
 
-async function parseJsonApiResponse<T>(res: Response, routeLabel: string): Promise<T> {
-  const rawText = await res.text();
-  const trimmed = rawText.trim();
-
-  if (!trimmed) {
-    throw new ApiResponseError(
-      `API route ${routeLabel} returned an empty response (HTTP ${res.status}).`,
-      res.status
-    );
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    const looksLikeHtml = trimmed.startsWith('<') || /<!doctype html/i.test(trimmed);
-    if (looksLikeHtml) {
-      throw new ApiResponseError(
-        `API route ${routeLabel} returned HTML instead of JSON (HTTP ${res.status}). Ensure the backend API server is running.`,
-        res.status
-      );
-    }
-    throw new ApiResponseError(
-      `API route ${routeLabel} returned invalid JSON (HTTP ${res.status}).`,
-      res.status
-    );
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new ApiResponseError(
-      `API route ${routeLabel} returned an unexpected JSON shape (HTTP ${res.status}).`,
-      res.status
-    );
-  }
-
-  const record = parsed as Record<string, unknown>;
-  if (!res.ok) {
-    const msg =
-      typeof record.error === 'string' && record.error.trim()
-        ? record.error.trim()
-        : `Request to ${routeLabel} failed (HTTP ${res.status}).`;
-    if (res.status === 401 && (record.expired === true || msg === SESSION_EXPIRED_MESSAGE)) {
-      emitSessionExpiredEvent();
-    }
-    throw new ApiResponseError(msg, res.status);
-  }
-
-  return parsed as T;
-}
-
 function samplePool<T>(items: T[], limit: number, prioritizeWeak: (item: T) => boolean): T[] {
   const weak = items.filter(prioritizeWeak);
   const regular = items.filter((item) => !prioritizeWeak(item));
@@ -164,6 +114,7 @@ export async function generatePracticeSessionWithAi(
   const token = await getUserBearerTokenForAi();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -173,6 +124,7 @@ export async function generatePracticeSessionWithAi(
     '/api/practice-studio/generate',
     {
       method: 'POST',
+      credentials: 'same-origin',
       headers,
       body: JSON.stringify({
         category: input.category,
@@ -240,6 +192,7 @@ export async function evaluatePracticeAnswerWithAi(
   const token = await getUserBearerTokenForAi();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -249,6 +202,7 @@ export async function evaluatePracticeAnswerWithAi(
     '/api/practice-studio/evaluate',
     {
       method: 'POST',
+      credentials: 'same-origin',
       headers,
       body: JSON.stringify(input),
     },

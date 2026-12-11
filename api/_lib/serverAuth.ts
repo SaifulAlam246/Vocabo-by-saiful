@@ -1,8 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 import {
+  classifyGeminiError,
+  parseRetryAfterSeconds,
+} from './geminiErrorClassifier.js';
+import {
   evaluateSessionLifetime,
   SESSION_EXPIRED_MESSAGE,
-} from '../../src/lib/sessionLifetime';
+} from './sessionPolicy.js';
 
 export const GEMINI_MODEL = 'gemini-4-hydrogen';
 
@@ -316,7 +320,17 @@ export async function verifyAuthenticatedUserFromBearerToken(
 
 export async function verifyAdminFromBearerToken(
   headers: Record<string, string | string[] | undefined>
-): Promise<{ ok: true; userId: string; email: string } | { ok: false; status: number; error: string }> {
+): Promise<
+  | {
+      ok: true;
+      userId: string;
+      email: string;
+      token?: string;
+      supabaseOrigin?: string;
+      supabaseAnonKey?: string;
+    }
+  | { ok: false; status: number; error: string }
+> {
   const userCheck = await verifyAuthenticatedUserFromBearerToken(headers, {
     skipMaxSessionAgeCheck: true,
   });
@@ -363,6 +377,9 @@ export async function verifyAdminFromBearerToken(
     ok: true,
     userId,
     email,
+    token,
+    supabaseOrigin,
+    supabaseAnonKey,
   };
 }
 
@@ -404,6 +421,76 @@ export class SlidingWindowRateLimiter {
   }
 }
 
+export interface StructuredApiErrorBody {
+  success: false;
+  error: string;
+  errorDetail: {
+    message: string;
+    code?: string;
+  };
+  expired?: boolean;
+}
+
+export function buildApiErrorBody(
+  message: unknown,
+  options?: { code?: string; expired?: boolean; fallback?: string }
+): StructuredApiErrorBody {
+  const safeMessage = extractErrorMessage(
+    message,
+    options?.fallback || 'An unexpected server error occurred.'
+  );
+  return {
+    success: false,
+    error: safeMessage,
+    errorDetail: {
+      message: safeMessage,
+      ...(options?.code ? { code: options.code } : {}),
+    },
+    ...(options?.expired ? { expired: true } : {}),
+  };
+}
+
+function extractMessageFromParsedObject(obj: Record<string, unknown>): string | null {
+  const directCandidates = [obj.message, obj.msg, obj.error_description, obj.detail];
+  for (const cand of directCandidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      return cand.trim();
+    }
+  }
+  if (typeof obj.error === 'string' && obj.error.trim()) {
+    return obj.error.trim();
+  }
+  if (obj.error && typeof obj.error === 'object' && !Array.isArray(obj.error)) {
+    const nested = extractMessageFromParsedObject(obj.error as Record<string, unknown>);
+    if (nested) return nested;
+  }
+  if (obj.errorDetail && typeof obj.errorDetail === 'object' && !Array.isArray(obj.errorDetail)) {
+    const nested = extractMessageFromParsedObject(obj.errorDetail as Record<string, unknown>);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+export function extractUpstreamErrorMessage(rawText: string, fallback: string): string {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('<') || /<!doctype html/i.test(trimmed)) {
+    return fallback;
+  }
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const msg = extractMessageFromParsedObject(parsed as Record<string, unknown>);
+        if (msg) return msg.slice(0, 320);
+      }
+    } catch {
+      // Fall through to sanitized plain text
+    }
+  }
+  return trimmed.slice(0, 320);
+}
+
 export function extractStatusCode(err: unknown, fallback = 500): number {
   const statusCode =
     typeof (err as { statusCode?: unknown })?.statusCode === 'number'
@@ -415,14 +502,25 @@ export function extractStatusCode(err: unknown, fallback = 500): number {
 }
 
 export function extractErrorMessage(err: unknown, fallback: string): string {
-  const raw = err instanceof Error ? err.message.trim() : '';
-  if (!raw) return fallback;
+  let raw = '';
+  if (typeof err === 'string') {
+    raw = err.trim();
+  } else if (err instanceof Error) {
+    raw = err.message.trim();
+  } else if (err && typeof err === 'object' && !Array.isArray(err)) {
+    raw = extractMessageFromParsedObject(err as Record<string, unknown>) ?? '';
+  }
+
+  if (!raw || raw === '[object Object]') return fallback;
+  if (raw.startsWith('<') || /<!doctype html/i.test(raw)) return fallback;
   if (raw.startsWith('{')) {
     try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string }; message?: string };
-      const nested = parsed?.error?.message || parsed?.message;
-      if (typeof nested === 'string' && nested.trim()) {
-        return nested.trim();
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const nested = extractMessageFromParsedObject(parsed as Record<string, unknown>);
+        if (nested && nested !== '[object Object]') {
+          return nested;
+        }
       }
     } catch {
       // Keep raw string
@@ -435,42 +533,36 @@ export interface GeminiRetryOptions {
   timeoutMs?: number;
   maxRetries?: number;
   operationName?: string;
+  retryOnRateLimitOrOverload?: boolean;
 }
 
 function isNonRetryableGeminiError(err: unknown): boolean {
-  const code = extractStatusCode(err, 0);
-  if (code === 400 || code === 401 || code === 403 || code === 404) {
-    return true;
-  }
-  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
-  if (
-    msg.includes('api_key_invalid') ||
-    msg.includes('permission_denied') ||
-    msg.includes('gemini_api_key is not configured')
-  ) {
+  const classified = classifyGeminiError(err);
+  if (classified.category === 'config_error' || classified.category === 'quota_exhausted') {
     return true;
   }
   return false;
 }
 
-function isTransientGeminiError(err: unknown): boolean {
+function isTransientGeminiError(err: unknown, allowRateLimitOrOverloadRetry: boolean): boolean {
   if (isNonRetryableGeminiError(err)) return false;
+  const classified = classifyGeminiError(err);
+  if (
+    !allowRateLimitOrOverloadRetry &&
+    (classified.category === 'rate_limited' || classified.category === 'model_overloaded')
+  ) {
+    // Do not burst-retry 429/503 after 500ms while the model is unavailable; let the caller apply exponential backoff / Retry-After.
+    return false;
+  }
   const code = extractStatusCode(err, 0);
   if (code === 429 || code === 502 || code === 503 || code === 504 || code === 408) {
     return true;
   }
-  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
   return (
-    msg.includes('timed out') ||
-    msg.includes('timeout') ||
-    msg.includes('rate limit') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('temporarily unavailable') ||
-    msg.includes('econnreset') ||
-    msg.includes('etimedout') ||
-    msg.includes('fetch failed') ||
-    msg.includes('empty response') ||
-    msg.includes('overloaded')
+    classified.category === 'network_error' ||
+    classified.category === 'rate_limited' ||
+    classified.category === 'model_overloaded' ||
+    (err instanceof Error && err.message.toLowerCase().includes('empty response'))
   );
 }
 
@@ -481,6 +573,7 @@ export async function callGeminiWithTimeoutAndRetry(
   const timeoutMs = options.timeoutMs ?? 45_000;
   const maxRetries = options.maxRetries ?? 1;
   const operationName = options.operationName ?? 'Gemini request';
+  const allowOverloadRetry = options.retryOnRateLimitOrOverload === true;
   const ai = getServerGeminiClient();
 
   let lastErr: unknown;
@@ -516,7 +609,19 @@ export async function callGeminiWithTimeoutAndRetry(
       return response;
     } catch (err) {
       lastErr = err;
-      if (attempt < maxRetries && isTransientGeminiError(err)) {
+      const retryAfterSeconds = parseRetryAfterSeconds(err);
+      if (retryAfterSeconds !== null && err && typeof err === 'object') {
+        const rec = err as Record<string, unknown>;
+        if (typeof rec.retryAfterSeconds !== 'number') {
+          try {
+            rec.retryAfterSeconds = retryAfterSeconds;
+          } catch {
+            // Non-extensible error object; classifier parses headers/message directly
+          }
+        }
+      }
+
+      if (attempt < maxRetries && isTransientGeminiError(err, allowOverloadRetry)) {
         await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
         continue;
       }

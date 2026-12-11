@@ -1,9 +1,9 @@
 # Saiful's Vocab — Complete Project Context & Technical Reference
 
-**Last Updated:** 2026-12-01  
-**Documentation Version:** 1.0.0  
+**Last Updated:** 2026-12-04  
+**Documentation Version:** 1.2.0  
 **Production URL:** `https://vocabo-by-saiful.vercel.app`  
-**Primary Runtime Architecture:** React 19 SPA + Vite 8 + TypeScript + Tailwind CSS 4 + Vercel Serverless / Express API (`api/*` & `server.ts`) + Supabase (PostgreSQL, Auth, RLS) + Google Gemini API (`@google/genai`)
+**Primary Runtime Architecture:** React 19 SPA + Vite 8 + TypeScript + Tailwind CSS 4 + Vercel Serverless / Express API (`api/*` & `server.ts`) + Supabase (PostgreSQL, Auth, RLS) + Google Gemini API (`@google/genai`) + Client PDF Parsing (`pdfjs-dist`)
 
 ---
 
@@ -93,15 +93,15 @@ flowchart LR
   - Logging out or switching accounts flushes pending cloud updates before resetting in-memory progress state.
 
 ### 3. Backend / API Architecture
-- **Dual-Mode Compatible Handlers:** Core business logic lives in framework-agnostic modules inside `api/_lib/` accepting `MinimalRequest` and `MinimalResponse`.
-- **Production (Vercel):** Lightweight wrappers in `api/**/*.ts` delegate to `runVercelHandler()` in `api/_lib/vercelAdapter.ts` (enforces `256kb` JSON body cap, normalizes headers/URL, and handles unhandled errors cleanly).
-- **Local Development (`server.ts`):** Express app listening on `0.0.0.0:3000` mounts all `/api/*` routes directly, enforces `express.json({ limit: '256kb' })`, ensures `/api/*` errors always return JSON (never HTML), and attaches `vite.middlewares` in dev or serves `dist/` in `NODE_ENV=production`.
-- **Error Handling & Rate Limiting:** Every API endpoint uses `SlidingWindowRateLimiter` keyed by `${userId}:${clientIp}`, returns structured HTTP `400`/`401`/`403`/`404`/`405`/`429`/`502`/`503`/`504` JSON responses, and attaches `expired: true` on 30-day session expiration `401` errors so the frontend immediately logs out the user.
+- **Dual-Mode Self-Contained Handlers (NodeNext ESM Safe):** Core business logic lives inside `api/_lib/` with zero imports from `src/` and strict `.js` relative import specifiers so Vercel (`"type": "module"`) compiles and executes `api/**/*.ts` without `ERR_MODULE_NOT_FOUND`. Shared 30-day session constants live cleanly inside `api/_lib/sessionPolicy.ts` for server modules.
+- **Production (Vercel):** Lightweight wrappers in `api/**/*.ts` delegate to `runVercelHandler()` in `api/_lib/vercelAdapter.ts` (enforces `256kb` JSON body cap, `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store, max-age=0`, normalizes `url`/`query`/headers, and catches unhandled exceptions into structured JSON).
+- **Local Development (`server.ts`):** Express app listening on `0.0.0.0:3000` mounts all `/api/*` routes directly with an `/api` JSON + `no-store` header guard, enforces `express.json({ limit: '256kb' })`, ensures `/api/*` errors and unknown API paths always return JSON (never HTML), and attaches `vite.middlewares` in dev or serves `dist/` in `NODE_ENV=production`.
+- **Standardized Error Envelope & Client Parsing (`src/utils/apiResponse.ts`):** All `/api/*` responses include `success: boolean`; errors return HTTP `400`/`401`/`403`/`404`/`405`/`413`/`429`/`502`/`503`/`504` with a string `error` plus structured `errorDetail: { message, code }`. Frontend services use `parseJsonApiResponse()`, `extractApiErrorMessage()`, and `extractCaughtErrorMessage()` so nested gateway error objects (e.g. `{ error: { code, message } }`) or HTML fallbacks never render `"[object Object]"`, and `401 + expired: true` immediately triggers `SESSION_EXPIRED_EVENT`.
 
 ### 4. Configuration Files
 - `vite.config.ts`: Enables `@vitejs/plugin-react` and `@tailwindcss/vite`, sets `@` alias to repo root, splits vendor bundles (`vendor-react`, `vendor-supabase`, `vendor-icons`), copies `src/assets` if present on build, and respects `DISABLE_HMR`.
 - `tsconfig.json`: `target: ES2022`, `module: ESNext`, `moduleResolution: bundler`, `jsx: react-jsx`, `noEmit: true`.
-- `vercel.json`: Routes `/api/(.*)` to serverless endpoints and rewrites all non-API paths `/((?!api/).*)` to `/index.html`.
+- `vercel.json`: Sets `"functions": { "api/**/*.ts": { "maxDuration": 60 } }` for Gemini workloads, enforces `Cache-Control: no-store, max-age=0` + `X-Content-Type-Options: nosniff` on `/api/(.*)`, routes `/api/(.*)` -> `/api/$1`, and narrows SPA fallback to `"/((?!api(?:/|$)).*)"` -> `"/index.html"`.
 
 ---
 
@@ -128,15 +128,23 @@ Every file and directory verified in the repository:
 ├── api/                                  # Vercel Serverless entry points + shared backend logic
 │   ├── _lib/
 │   │   ├── adminUsersManager.ts          # Admin user listing, search/pagination, safe deletion (protects admins)
+│   │   ├── bulkImportManager.ts          # Resumable bulk PDF import orchestrator, duplicate safety check, lease locking & idempotent save
 │   │   ├── practiceStudioEvaluator.ts    # AI Practice Studio open-ended answer grading handler
 │   │   ├── practiceStudioGenerator.ts    # AI Practice Studio adaptive session generator handler
 │   │   ├── sentencePracticeEvaluator.ts  # AI Sentence Structure answer grading handler
-│   │   ├── serverAuth.ts                 # Bearer JWT verification, admin_users check, Gemini client, rate limiter
+│   │   ├── serverAuth.ts                 # Bearer JWT verification, admin_users check, Gemini client, rate limiter, structured errors
+│   │   ├── sessionPolicy.ts              # Pure server-local 30-day session constants & lifetime evaluator (zero src/ imports)
 │   │   ├── sessionValidator.ts           # /api/auth/session 30-day max lifetime validator
 │   │   ├── structureGenerator.ts         # Admin AI Sentence Structure lesson generator handler
-│   │   ├── vercelAdapter.ts              # 256kb body parser & MinimalRequest/MinimalResponse adapter for Vercel
-│   │   └── vocabGenerator.ts             # Admin AI 10-word lesson batch + single-word generator handler
+│   │   ├── vercelAdapter.ts              # 256kb body parser, JSON headers & MinimalRequest/MinimalResponse adapter for Vercel
+│   │   ├── vocabGenerator.ts             # Admin AI batch (10-word / variable remainder) & single-word generator handler
+│   │   └── vocabIdentity.ts              # Canonical (word, POS, CEFR, sense) normalization & duplicate matcher
 │   ├── admin/
+│   │   ├── bulk-import/
+│   │   │   ├── jobs.ts                   # GET / POST /api/admin/bulk-import/jobs
+│   │   │   ├── process-batch.ts          # POST /api/admin/bulk-import/process-batch
+│   │   │   └── jobs/
+│   │   │       └── [id].ts               # GET / PATCH /api/admin/bulk-import/jobs/:id
 │   │   ├── generate-structure.ts         # POST /api/admin/generate-structure
 │   │   ├── generate-vocab.ts             # POST /api/admin/generate-vocab
 │   │   ├── users.ts                      # GET / DELETE /api/admin/users
@@ -156,7 +164,8 @@ Every file and directory verified in the repository:
 │       ├── 002_verify_setup.sql          # Read-only verification queries for tables, RLS, FKs, admins
 │       ├── 003_sentence_structures_schema.sql # Sentence categories, structures, examples, exercises + RLS
 │       ├── 004_performance_indexes.sql   # Composite lookup indexes + safe DO $$ pg_trgm GIN indexes
-│       └── 005_user_progress_sync.sql    # user_learning_progress table + get_current_session_age_status() RPC
+│       ├── 005_user_progress_sync.sql    # user_learning_progress table + get_current_session_age_status() RPC
+│       └── 006_bulk_vocab_import.sql     # Resumable bulk_import_jobs & bulk_import_items tables + Admin RLS
 │
 └── src/
     ├── App.tsx                           # Central controller: auth, route guard, cloud sync, modals, lazy views
@@ -165,6 +174,7 @@ Every file and directory verified in the repository:
     │
     ├── components/
     │   ├── AdminAiVocabGenerator.tsx     # Admin UI for batch/single AI vocab generation & approval save
+    │   ├── AdminBulkVocabImport.tsx      # Admin UI for Oxford 3000 PDF extraction & resumable bulk import dashboard
     │   ├── AdminLoginModal.tsx           # Protected modal for Admin authentication via Supabase Auth
     │   ├── AdminSentenceStructuresManager.tsx # Admin CRUD + AI generation for sentence structures & categories
     │   ├── AdminUserManagement.tsx       # Admin UI for searching, paginating, and deleting regular users
@@ -209,6 +219,7 @@ Every file and directory verified in the repository:
     │   ├── aiPracticeService.ts          # Client caller for /api/practice-studio/generate & /evaluate (+ 401 expiry signal)
     │   ├── aiSentenceService.ts          # Client caller for /api/admin/generate-structure & /api/sentence-practice/evaluate
     │   ├── aiVocabService.ts             # Word spec parser + client caller for /api/admin/generate-vocab
+    │   ├── bulkImportService.ts          # Client orchestrator for chunked PDF job upload, batch driving & controls
     │   ├── supabaseAuthService.ts        # Auth flows, Google OAuth popup/fallback, cooldowns, Admin Users API client
     │   ├── supabaseProgressService.ts    # fetchUserCloudProgress & upsertUserCloudProgress
     │   ├── supabaseSentenceService.ts    # Batched Supabase CRUD & starter seeding for Sentence Structures
@@ -220,11 +231,14 @@ Every file and directory verified in the repository:
     │   └── vocab.ts                      # Core AppPage, VocabWord, Lesson, PartRecord, AdminAuthState & API types
     │
     └── utils/
-        ├── authSystem.regression.ts      # 16-section auth, RBAC, 30-day session, OAuth & hygiene test suite
+        ├── apiResponse.ts                # Shared JSON/HTML API parser, [object Object]-safe error extractors & 401 expiry signal
+        ├── authSystem.regression.ts      # 17-section auth, RBAC, 30-day session, OAuth, API hygiene & NodeNext ESM test suite
+        ├── bulkImport.regression.ts      # PDF extraction, sense preservation, duplicate skip & resumable batch import tests
         ├── learnerStudy.regression.ts    # Spaced repetition, flashcards, quiz, reading & TTS tests
         ├── lessonParser.regression.ts    # Lesson text parser & AI word spec parser tests
         ├── lessonParser.ts               # Structured lesson/word/story/review parser
         ├── numbering.ts                  # Part/Lesson grouping, sorting, lesson codes & word ranges
+        ├── oxfordPdfExtractor.ts         # Client PDF extraction via pdfjs-dist with multi-column & sense awareness
         ├── performanceMobile.regression.ts # Cache, scaling & mobile touch-target regression tests
         ├── personalProgress.ts           # User-scoped localStorage persistence, merge & 5-min curriculum cache
         ├── practiceStudio.regression.ts  # Practice Studio state, fallback & grading regression tests
@@ -237,7 +251,8 @@ Every file and directory verified in the repository:
         ├── sentenceStructures.regression.ts # Sentence structures evaluation, storage & merge tests
         ├── spacedRepetition.ts           # Review scheduling intervals & study streak calculations
         ├── speech.ts                     # Web Speech API (en-US / en-GB) voice selection & retry helper
-        └── storage.ts                    # Settings, legacy backup export/import validation & local dates
+        ├── storage.ts                    # Settings, legacy backup export/import validation & local dates
+        └── vocabIdentity.ts              # Client-side mirror of canonical sense identity & duplicate matching
 ```
 
 ---
@@ -253,6 +268,7 @@ Every file and directory verified in the repository:
 | `supabase/migrations/003_sentence_structures_schema.sql` | Spoken Sentence Structures module | Tables `sentence_structure_categories`, `sentence_structures`, `sentence_structure_examples`, `sentence_structure_exercises`; indexes; `trg_*_updated_at` triggers; RLS & grants |
 | `supabase/migrations/004_performance_indexes.sql` | 3,000+ word / 300+ structure scalability | Composite B-Tree indexes + idempotent `DO $$` `pg_trgm` GIN indexes (`word`, `pattern_title`) |
 | `supabase/migrations/005_user_progress_sync.sql` | Cloud learner progress & 30-day session RPC | Table `user_learning_progress` (strict `auth.uid() = user_id` RLS); RPC `get_current_session_age_status()` (`SECURITY DEFINER`) |
+| `supabase/migrations/006_bulk_vocab_import.sql` | Resumable Bulk Vocabulary Import | Tables `bulk_import_jobs` & `bulk_import_items` with Admin-only RLS (`public.is_admin()`), status constraints, lease lock fields & triggers |
 
 ### 2. Entity Relationship Diagram
 
@@ -442,7 +458,7 @@ sequenceDiagram
 
 ## F. API Documentation
 
-All API endpoints exist under `api/` and are mounted identically in `server.ts`. Maximum request JSON body size is `256kb`.
+All API endpoints exist under `api/` and are mounted identically in `server.ts`. Maximum request JSON body size is `256kb`. Success payloads include `success: true`; error payloads include `success: false`, a human-readable string `error`, and `errorDetail: { message, code }`.
 
 | Method | Endpoint | Auth / Authz | Rate Limit | Request Body / Query | Response (`200`) & Key Errors | Frontend Caller |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -450,6 +466,9 @@ All API endpoints exist under `api/` and are mounted identically in `server.ts`.
 | `GET` | `/api/admin/users` | Admin Bearer JWT + `public.admin_users` (`verifyAdminFromBearerToken`) | 60 req / 60s per `${userId}:${ip}` | Query: `search`, `page` (default `1`), `perPage` (max `100`) | `{ users: SanitizedAdminUser[], total, page, perPage, totalPages, adminCount, verifiedCount }` / `401`, `403`, `429`, `502`, `503` | `fetchManagedUsers` (`src/services/supabaseAuthService.ts` -> `AdminUserManagement.tsx`) |
 | `DELETE` | `/api/admin/users` & `/api/admin/users/[id]` | Admin Bearer JWT + `public.admin_users` | 60 req / 60s per `${userId}:${ip}` | Path param `[id]` or body `{ userId }` (valid UUID). Self-deletion & deleting any `admin_users` member blocked (`403`) | `{ deletedUserId, sharedContentPreserved: true, message }` / `400`, `401`, `403`, `404`, `429`, `502`, `503` | `deleteManagedUserAccount` (`src/services/supabaseAuthService.ts` -> `AdminUserManagement.tsx`) |
 | `POST` | `/api/admin/generate-vocab` | Admin Bearer JWT + `public.admin_users` | Gemini quota / server timeouts | `{ mode: 'batch' \| 'single', words: Array<string \| WordInputSpec> }` (`10` distinct English words for `batch`, `1` for `single`) | `{ model, entries, story?, banglaSummary?, storyWordReview? }` / `400`, `401`, `403`, `405`, `502`, `503`, `504` | `generateBatchVocabularyNotes`, `regenerateSingleVocabularyNote` (`src/services/aiVocabService.ts`) |
+| `GET` / `POST` | `/api/admin/bulk-import/jobs` | Admin Bearer JWT + `public.admin_users` | Server timeouts | `POST` actions: `create`, chunked `append-items` (<=500 items), `finalize-upload` | `{ schemaReady, jobs, activeJob, recentFailedItems, verifiedLibrary }` / `400`, `401`, `403`, `409` | `fetchBulkImportJobs`, `createAndUploadBulkImportJob` (`src/services/bulkImportService.ts`) |
+| `GET` / `PATCH` | `/api/admin/bulk-import/jobs/[id]` | Admin Bearer JWT + `public.admin_users` | — | `PATCH` body: `{ action: 'pause' \| 'resume' \| 'retry_failed' \| 'cancel' }` | `{ job, recentFailedItems, verifiedLibrary }` / `400`, `401`, `403`, `404`, `409` | `fetchBulkImportJobSnapshot`, `controlBulkImportJob` (`src/services/bulkImportService.ts`) |
+| `POST` | `/api/admin/bulk-import/process-batch` | Admin Bearer JWT + `public.admin_users` | Lease lock + Gemini 429 cooldown | `{ jobId, workerToken? }` (claims up to `words_per_lesson` = `10` pending items, deduplicates, generates & saves lesson/words/story/review) | `{ done, stopped, busy, rateLimited, retryAfterSeconds, batchSummary, job, recentFailedItems, verifiedLibrary }` | `processNextBulkImportBatch` (`src/services/bulkImportService.ts`) |
 | `POST` | `/api/admin/generate-structure` | Admin Bearer JWT + `public.admin_users` | Server timeouts | `{ pattern: string (2–160 chars), categories?: CategoryHint[] }` | `{ model, structure: AiGeneratedStructurePayload }` / `400`, `401`, `403`, `405`, `502`, `503`, `504` | `generateSentenceStructureWithAi` (`src/services/aiSentenceService.ts`) |
 | `POST` | `/api/practice-studio/generate` | Authenticated User Bearer JWT + 30-day check | 12 req / 60s per `${userId}:${ip}` | `{ category, questionCount: 5\|10\|15\|20, difficulty, words, structures }` | `{ model, primaryQuestions, adaptiveReserve }` / `400`, `401` (`expired?`), `405`, `429`, `502`, `503`, `504` | `generatePracticeSessionWithAi` (`src/services/aiPracticeService.ts`) |
 | `POST` | `/api/practice-studio/evaluate` | Authenticated User Bearer JWT + 30-day check | 40 req / 60s per `${userId}:${ip}` | `{ domain, exerciseType, sourceLabel, promptTitle, promptEnglish, promptBangla, expectedAnswer, acceptedAnswers, explanationBangla, userAnswer }` | `{ model, isCorrect, feedbackBangla, explanationBangla, correctedExample? }` / `400`, `401` (`expired?`), `405`, `429`, `502`, `503`, `504` | `evaluatePracticeAnswerWithAi` (`src/services/aiPracticeService.ts`) |
@@ -479,6 +498,7 @@ All API endpoints exist under `api/` and are mounted identically in `server.ts`.
 - **Admin Authentication (`AdminLoginModal.tsx`, `verifyAdminSession`):** Separate Admin sign-in verified via `public.admin_users`.
 - **Curriculum, Stories & Lesson Authoring (`AddEditLessonView.tsx`, `AdminDashboardView.tsx`):** Create, edit, reorder, publish/unpublish, and delete Parts, Lessons, Vocabulary Words, Stories, Summaries, and Reviews directly in Supabase.
 - **AI Vocabulary Generator (`AdminAiVocabGenerator.tsx`, `/api/admin/generate-vocab`):** Parses messy word lists with optional POS/CEFR tags (`parseWordListInput`), generates 10 complete entries + story + Bangla summary + word review, allows per-word regeneration, and saves directly to an existing or newly created Part/Lesson (`saveApprovedAiWordsToSupabase`).
+- **Bulk PDF Vocabulary Import (`AdminBulkVocabImport.tsx`, `oxfordPdfExtractor.ts`, `/api/admin/bulk-import/*`):** Extracts multi-column Oxford 3000 PDFs (`pdfjs-dist`), preserves distinct POS/CEFR/numbered senses, skips existing Supabase words without overwriting, and generates/saves remaining words in resumable 10-word lessons with live Pause, Resume, Retry Failed, Cancel, and browser-refresh recovery.
 - **Sentence Structures Manager (`AdminSentenceStructuresManager.tsx`, `/api/admin/generate-structure`):** Full CRUD for categories/structures plus single-prompt AI generation of complete structures, 5 examples, mistakes, and 4 exercises.
 - **User Management (`AdminUserManagement.tsx`, `/api/admin/users`):** Searchable, paginated directory of registered Supabase Auth users showing verification status, created/last-sign-in timestamps, admin badges, and safe hard-deletion of regular accounts (blocks deleting self or any `admin_users` account; preserves all curriculum data).
 - **Backup & Local-to-Cloud Migration:** Export/import full JSON backups (`storage.ts`) and migrate legacy local lessons safely to Supabase (`migrateLocalLessonsToSupabase`).
@@ -561,10 +581,11 @@ npm run clean        # Remove dist/ and server.js
 ```
 
 ### 2. Running Automated Regression Test Suites
-All 6 standalone TypeScript regression suites execute via `tsx`:
+All 7 standalone TypeScript regression suites execute via `tsx`:
 
 ```bash
 npx tsx src/utils/authSystem.regression.ts
+npx tsx src/utils/bulkImport.regression.ts
 npx tsx src/utils/learnerStudy.regression.ts
 npx tsx src/utils/lessonParser.regression.ts
 npx tsx src/utils/performanceMobile.regression.ts

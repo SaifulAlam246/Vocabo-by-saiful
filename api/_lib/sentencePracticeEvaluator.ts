@@ -1,5 +1,6 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import {
+  buildApiErrorBody,
   callGeminiWithTimeoutAndRetry,
   extractErrorMessage,
   extractStatusCode,
@@ -265,7 +266,9 @@ export async function handlePracticeEvaluateRequest(
 ): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader?.('Allow', 'POST');
-    res.status(405).json({ error: 'Method not allowed. Use POST.' });
+    res.status(405).json(
+      buildApiErrorBody('Method not allowed. Use POST.', { code: 'METHOD_NOT_ALLOWED' })
+    );
     return;
   }
 
@@ -273,10 +276,12 @@ export async function handlePracticeEvaluateRequest(
     const verifyUser = options?.verifyUser ?? verifyAuthenticatedUserFromBearerToken;
     const authCheck = await verifyUser(req.headers);
     if (!authCheck.ok) {
-      res.status(authCheck.status).json({
-        error: authCheck.error,
-        ...(authCheck.expired ? { expired: true } : {}),
-      });
+      res.status(authCheck.status).json(
+        buildApiErrorBody(authCheck.error, {
+          code: authCheck.expired ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
+          expired: Boolean(authCheck.expired),
+        })
+      );
       return;
     }
 
@@ -284,9 +289,12 @@ export async function handlePracticeEvaluateRequest(
     const rate = practiceRateLimiter.check(`${authCheck.userId}:${clientIp}`);
     if (!rate.allowed) {
       res.setHeader?.('Retry-After', String(rate.retryAfterSeconds));
-      res.status(429).json({
-        error: `Too many practice checks. Please wait ${rate.retryAfterSeconds} seconds before trying again.`,
-      });
+      res.status(429).json(
+        buildApiErrorBody(
+          `Too many practice checks. Please wait ${rate.retryAfterSeconds} seconds before trying again.`,
+          { code: 'RATE_LIMITED' }
+        )
+      );
       return;
     }
     let rawBody: unknown = req.body;
@@ -294,25 +302,32 @@ export async function handlePracticeEvaluateRequest(
       try {
         rawBody = JSON.parse(rawBody);
       } catch {
-        res.status(400).json({ error: 'Invalid JSON request body.' });
+        res.status(400).json(
+          buildApiErrorBody('Invalid JSON request body.', { code: 'INVALID_JSON' })
+        );
         return;
       }
     }
 
     const validation = validatePracticeEvaluationInput(rawBody);
     if (!validation.ok) {
-      res.status(400).json({ error: validation.error });
+      res.status(400).json(buildApiErrorBody(validation.error, { code: 'VALIDATION_ERROR' }));
       return;
     }
 
     const result = await evaluateAnswerWithGemini(validation.payload);
     res.status(200).json({
+      success: true,
       model: GEMINI_MODEL,
       ...result,
     });
   } catch (err) {
     const statusCode = extractStatusCode(err, 500);
     const message = extractErrorMessage(err, 'Failed to evaluate sentence answer.');
-    res.status(statusCode).json({ error: message });
+    res.status(statusCode).json(
+      buildApiErrorBody(message, {
+        code: statusCode === 504 ? 'UPSTREAM_TIMEOUT' : 'EVALUATION_FAILED',
+      })
+    );
   }
 }

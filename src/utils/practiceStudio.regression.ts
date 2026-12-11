@@ -23,6 +23,9 @@ import {
   normalizePracticeStudioEvalOutput,
   validatePracticeStudioEvalInput,
 } from '../../api/_lib/practiceStudioEvaluator';
+import { runVercelHandler, type VercelRequest, type VercelResponse } from '../../api/_lib/vercelAdapter';
+import { generatePracticeSessionWithAi } from '../services/aiPracticeService';
+import { ApiResponseError } from './apiResponse';
 import {
   evaluatePracticeQuestionLocal,
   evaluatePracticeQuestionSmart,
@@ -111,6 +114,127 @@ async function testServerValidationAndRouting() {
     { verifyUser: verifyMockUser }
   );
   assert.equal(badEvalRes.snapshot().statusCode, 400);
+
+  // Verify missing GEMINI_API_KEY returns structured JSON 503
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const noKeyRes = createMockRes();
+    await handlePracticeStudioGenerateRequest(
+      {
+        method: 'POST',
+        headers: {},
+        body: {
+          category: 'vocabulary',
+          questionCount: 5,
+          difficulty: 'easy',
+          words: SAMPLE_LESSON_1_1.words.slice(0, 2).map((w) => ({
+            id: w.id,
+            word: w.word,
+            partOfSpeech: w.partOfSpeech,
+            cefrLevel: w.cefrLevel,
+            banglaMeaning: w.banglaMeaning,
+            exampleSentence: w.exampleSentence,
+            synonyms: [],
+            antonyms: [],
+            lessonId: SAMPLE_LESSON_1_1.id,
+            lessonCode: SAMPLE_LESSON_1_1.lessonCode,
+          })),
+          structures: [],
+        },
+      },
+      noKeyRes,
+      { verifyUser: verifyMockUser }
+    );
+    const snap503 = noKeyRes.snapshot();
+    assert.equal(snap503.statusCode, 503);
+    assert.equal((snap503.payload as Record<string, unknown>).success, false);
+    assert.match(String((snap503.payload as Record<string, unknown>).error), /GEMINI_API_KEY/);
+  } finally {
+    if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+  }
+
+  // Verify runVercelHandler + wrapMinimalResponse enforces JSON headers & structured envelope
+  const runAdapterCheck = async (method: string, headers: Record<string, string>, expectedStatus: number) => {
+    const outHeaders: Record<string, string> = {};
+    let outStatus = 200;
+    let outRaw = '';
+    let outSent = false;
+    const fakeReq = { method, url: '/api/practice-studio/generate', headers, body: {} } as unknown as VercelRequest;
+    const fakeRes = {
+      statusCode: 200,
+      setHeader(name: string, value: string) {
+        outHeaders[name.toLowerCase()] = value;
+      },
+      end(chunk?: string) {
+        outSent = true;
+        outRaw = String(chunk || '');
+      },
+    } as unknown as VercelResponse;
+    Object.defineProperty(fakeRes, 'headersSent', {
+      get: () => outSent,
+    });
+    Object.defineProperty(fakeRes, 'statusCode', {
+      get: () => outStatus,
+      set: (v: number) => {
+        outStatus = v;
+      },
+    });
+    await runVercelHandler(fakeReq, fakeRes, '/api/practice-studio/generate', handlePracticeStudioGenerateRequest);
+    assert.equal(outStatus, expectedStatus);
+    assert.match(outHeaders['content-type'] || '', /application\/json/i);
+    assert.match(outHeaders['cache-control'] || '', /no-store/i);
+    const parsed = JSON.parse(outRaw) as Record<string, unknown>;
+    assert.equal(parsed.success, false);
+    assert.equal(typeof parsed.error, 'string');
+    assert.ok(parsed.errorDetail && typeof (parsed.errorDetail as { message?: unknown }).message === 'string');
+  };
+  await runAdapterCheck('GET', {}, 405);
+  await runAdapterCheck('POST', {}, 401);
+
+  // Verify generatePracticeSessionWithAi handles HTML HTTP 200, 429 rate-limit, and network/timeout cleanly
+  const prevFetch = globalThis.fetch;
+  try {
+    const sampleGenInput = {
+      category: 'vocabulary' as const,
+      questionCount: 5 as const,
+      difficulty: 'easy' as const,
+      words: [{ word: SAMPLE_LESSON_1_1.words[0], lesson: SAMPLE_LESSON_1_1, isWeak: false }],
+      structures: [],
+    };
+
+    globalThis.fetch = (async () =>
+      new Response('<!doctype html><html><body>Index</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })) as typeof fetch;
+    await assert.rejects(
+      () => generatePracticeSessionWithAi(sampleGenInput),
+      (err: unknown) =>
+        err instanceof ApiResponseError &&
+        err.isHtmlResponse === true &&
+        err.message.includes('returned HTML instead of JSON (HTTP 200)')
+    );
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          error: 'Too many practice generation requests. Please wait 15 seconds.',
+          errorDetail: { code: 'RATE_LIMITED', message: 'Too many practice generation requests. Please wait 15 seconds.' },
+        }),
+        { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '15' } }
+      )) as typeof fetch;
+    await assert.rejects(
+      () => generatePracticeSessionWithAi(sampleGenInput),
+      (err: unknown) =>
+        err instanceof ApiResponseError &&
+        err.status === 429 &&
+        err.message.includes('Too many practice generation requests')
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 
   const validInput = validatePracticeGenerateInput({
     category: 'mixed',

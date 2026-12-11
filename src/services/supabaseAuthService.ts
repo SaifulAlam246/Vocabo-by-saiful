@@ -15,6 +15,7 @@ import {
   SESSION_EXPIRED_MESSAGE,
 } from '../lib/sessionLifetime';
 import { AdminAuthState, ManagedUserSummary } from '../types/vocab';
+import { extractApiErrorMessage, parseJsonApiResponse } from '../utils/apiResponse';
 import { verifyAdminSession } from './supabaseVocabService';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -1110,6 +1111,7 @@ export async function validateActiveSessionLifetime(params: {
     try {
       const res = await fetch('/api/auth/session', {
         method: 'GET',
+        credentials: 'same-origin',
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',
@@ -1123,14 +1125,14 @@ export async function validateActiveSessionLifetime(params: {
           expired?: boolean;
           sessionStartedAt?: string | null;
           sessionExpiresAt?: string | null;
-          error?: string;
+          error?: unknown;
         };
 
         if (res.status === 401 && body.expired) {
           return {
             valid: false,
             expired: true,
-            error: body.error || SESSION_EXPIRED_MESSAGE,
+            error: extractApiErrorMessage(body, SESSION_EXPIRED_MESSAGE),
           };
         }
 
@@ -1233,35 +1235,32 @@ async function getAccessToken(): Promise<string> {
   return data.session.access_token;
 }
 
-export async function fetchAdminRegisteredUsers(params?: {
-  search?: string;
-  page?: number;
-  perPage?: number;
-}): Promise<AdminUsersListResponse> {
-  const token = await getAccessToken();
+export async function fetchAdminRegisteredUsers(
+  params?: {
+    search?: string;
+    page?: number;
+    perPage?: number;
+  },
+  deps?: { getToken?: () => Promise<string> }
+): Promise<AdminUsersListResponse> {
+  const token = await (deps?.getToken ? deps.getToken() : getAccessToken());
   const qs = new URLSearchParams();
   if (params?.search?.trim()) qs.set('search', params.search.trim());
   if (params?.page) qs.set('page', String(params.page));
   if (params?.perPage) qs.set('perPage', String(params.perPage));
 
   const queryStr = qs.toString();
-  const res = await fetch(`/api/admin/users${queryStr ? `?${queryStr}` : ''}`, {
+  const routeLabel = '/api/admin/users';
+  const res = await fetch(`${routeLabel}${queryStr ? `?${queryStr}` : ''}`, {
     method: 'GET',
+    credentials: 'same-origin',
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: 'application/json',
     },
   });
 
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.toLowerCase().includes('application/json')) {
-    throw new Error('Admin user management API returned an unexpected non-JSON response.');
-  }
-
-  const payload = (await res.json()) as Partial<AdminUsersListResponse> & { error?: string };
-  if (!res.ok) {
-    throw new Error(payload.error || `Failed to load users (HTTP ${res.status}).`);
-  }
+  const payload = await parseJsonApiResponse<Partial<AdminUsersListResponse>>(res, routeLabel);
 
   return {
     users: Array.isArray(payload.users) ? payload.users : [],
@@ -1274,13 +1273,18 @@ export async function fetchAdminRegisteredUsers(params?: {
   };
 }
 
-export async function removeRegisteredUserByAdmin(userId: string): Promise<{
+export async function removeRegisteredUserByAdmin(
+  userId: string,
+  deps?: { getToken?: () => Promise<string> }
+): Promise<{
   deletedUserId: string;
   message: string;
 }> {
-  const token = await getAccessToken();
-  const res = await fetch('/api/admin/users', {
+  const token = await (deps?.getToken ? deps.getToken() : getAccessToken());
+  const routeLabel = '/api/admin/users';
+  const res = await fetch(routeLabel, {
     method: 'DELETE',
+    credentials: 'same-origin',
     headers: {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -1289,19 +1293,10 @@ export async function removeRegisteredUserByAdmin(userId: string): Promise<{
     body: JSON.stringify({ userId }),
   });
 
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.toLowerCase().includes('application/json')) {
-    throw new Error('Admin user removal API returned an unexpected non-JSON response.');
-  }
-
-  const payload = (await res.json()) as {
+  const payload = await parseJsonApiResponse<{
     deletedUserId?: string;
     message?: string;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(payload.error || `Failed to remove user (HTTP ${res.status}).`);
-  }
+  }>(res, routeLabel);
 
   return {
     deletedUserId: payload.deletedUserId || userId,

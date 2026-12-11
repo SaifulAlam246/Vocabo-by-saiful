@@ -42,6 +42,7 @@ import {
   computePracticeStudioDashboardStats,
 } from '../utils/practiceStudioProgress';
 import { evaluatePracticeQuestionSmart } from '../utils/practiceStudioEvaluator';
+import { extractCaughtErrorMessage } from '../utils/apiResponse';
 import {
   buildCurriculumFallbackSession,
   buildMistakeReviewQuestions,
@@ -517,11 +518,9 @@ export const PracticeStudioView: React.FC<PracticeStudioViewProps> = ({
         });
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Unable to generate AI practice questions right now.';
-        setGenerateError(msg);
+        setGenerateError(
+          extractCaughtErrorMessage(err, 'Unable to generate AI practice questions right now.')
+        );
       } finally {
         isGeneratingRef.current = false;
         setIsGenerating(false);

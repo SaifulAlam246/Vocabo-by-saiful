@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   Edit3,
+  FileUp,
   FolderPlus,
   Layers,
   Plus,
@@ -42,6 +43,7 @@ import { exportStoreToJson, validateBackupJson } from '../utils/storage';
 import { readLegacyLocalLessons } from '../utils/personalProgress';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { AdminAiVocabGenerator } from '../components/AdminAiVocabGenerator';
+import { AdminBulkVocabImport } from '../components/AdminBulkVocabImport';
 import { AdminSentenceStructuresManager } from '../components/AdminSentenceStructuresManager';
 import { AdminUserManagement } from '../components/AdminUserManagement';
 import { AiLessonSupplement, AiSaveDestination } from '../services/supabaseVocabService';
@@ -116,6 +118,7 @@ export type AdminTab =
   | 'stories'
   | 'sentence-structures'
   | 'ai-generator'
+  | 'bulk-import'
   | 'users'
   | 'migration';
 
@@ -553,6 +556,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             { id: 'stories', label: 'Stories & Reviews', icon: BookOpenText },
             { id: 'sentence-structures', label: 'Sentence Structures', icon: TextQuote },
             { id: 'ai-generator', label: 'AI Vocabulary Generator', icon: Sparkles },
+            { id: 'bulk-import', label: 'Bulk PDF Import', icon: FileUp },
             { id: 'users', label: 'User Management', icon: Users },
             { id: 'migration', label: 'Migrate Local Data', icon: Database },
           ] as const
@@ -1307,6 +1311,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           lessons={lessons}
           lessonsPerPart={lessonsPerPart}
           onSaveApprovedWords={onSaveApprovedAiWords}
+          onOpenLesson={onOpenLesson}
+          onShowToast={onShowToast}
+        />
+      )}
+
+      {/* TAB 5b: BULK PDF VOCABULARY IMPORT */}
+      {activeTab === 'bulk-import' && (
+        <AdminBulkVocabImport
+          lessonsPerPart={lessonsPerPart}
+          onRefreshFromSupabase={onRefreshFromSupabase}
           onOpenLesson={onOpenLesson}
           onShowToast={onShowToast}
         />

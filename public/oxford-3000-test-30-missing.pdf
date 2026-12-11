@@ -1,0 +1,74 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 2114 >>
+stream
+BT
+/F2 13 Tf
+50 755 Td (Saifuls Vocab - Oxford 3000 Missing Words Test Batch) Tj
+0 -16 Td
+/F1 9 Tf
+(30 genuinely missing unique Oxford 3000 words \(multi-POS/CEFR merged, 0 existing in Supabase\)) Tj
+ET
+0.6 w 50 729 m 562 729 l S
+BT /F1 10.2 Tf 54 706.0 Td (back — n. \(A1\), adv. \(A1\), adj. \(A2\), v. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 686.5 Td (book — n. \(A1\), v. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 667.0 Td (close — v. \(A1, sense 1\), adj. \(B1, sense 2\)) Tj ET
+BT /F1 10.2 Tf 54 647.5 Td (bank — n. \(A1, money\), n. \(A2, river\)) Tj ET
+BT /F1 10.2 Tf 54 628.0 Td (light — n. \(A1\), adj. \(A1\), v. \(A2\)) Tj ET
+BT /F1 10.2 Tf 54 608.5 Td (breakfast — n. \(A1\)) Tj ET
+BT /F1 10.2 Tf 54 589.0 Td (city — n. \(A1\)) Tj ET
+BT /F1 10.2 Tf 54 569.5 Td (friend — n. \(A1\)) Tj ET
+BT /F1 10.2 Tf 54 550.0 Td (bridge — n. \(A2\), v. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 530.5 Td (clear — adj. \(A2\), v. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 511.0 Td (cloud — n. \(A2\)) Tj ET
+BT /F1 10.2 Tf 54 491.5 Td (corner — n. \(A2\)) Tj ET
+BT /F1 10.2 Tf 54 472.0 Td (daily — adj. \(A2\), adv. \(A2\)) Tj ET
+BT /F1 10.2 Tf 54 452.5 Td (depend — v. \(A2\)) Tj ET
+BT /F1 10.2 Tf 54 433.0 Td (discuss — v. \(A2\)) Tj ET
+BT /F1 10.2 Tf 54 413.5 Td (improve — v. \(A2\)) Tj ET
+BT /F1 10.2 Tf 54 394.0 Td (benefit — n. \(B1\), v. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 374.5 Td (challenge — n. \(B1\), v. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 355.0 Td (confident — adj. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 335.5 Td (deliver — v. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 316.0 Td (educate — v. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 296.5 Td (energy — n. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 277.0 Td (explore — v. \(B1\)) Tj ET
+BT /F1 10.2 Tf 54 257.5 Td (balance — n. \(B2\), v. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 238.0 Td (commit — v. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 218.5 Td (complex — adj. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 199.0 Td (criticize — v. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 179.5 Td (evidence — n. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 160.0 Td (justify — v. \(B2\)) Tj ET
+BT /F1 10.2 Tf 54 140.5 Td (significant — adj. \(B2\)) Tj ET
+BT /F1 8.5 Tf 50 38 Td (Page 1 of 1) Tj ET
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000212 00000 n 
+0000000314 00000 n 
+0000000450 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+2615
+%%EOF

@@ -9,7 +9,13 @@ import { handlePracticeEvaluateRequest } from './api/_lib/sentencePracticeEvalua
 import { handlePracticeStudioGenerateRequest } from './api/_lib/practiceStudioGenerator.ts';
 import { handlePracticeStudioEvaluateRequest } from './api/_lib/practiceStudioEvaluator.ts';
 import { handleAdminUsersRequest } from './api/_lib/adminUsersManager.ts';
+import {
+  handleBulkImportJobByIdRequest,
+  handleBulkImportJobsRequest,
+  handleBulkImportProcessBatchRequest,
+} from './api/_lib/bulkImportManager.ts';
 import { handleSessionValidationRequest } from './api/_lib/sessionValidator.ts';
+import { buildApiErrorBody, extractStatusCode } from './api/_lib/serverAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +24,12 @@ async function startServer() {
   const app = express();
   const port = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';
+
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    next();
+  });
 
   app.use(express.json({ limit: '256kb' }));
 
@@ -35,9 +47,12 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error ? err.message : 'Internal server error in AI vocabulary generator.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in AI vocabulary generator.',
+          })
+        );
       }
     }
   });
@@ -56,11 +71,12 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Internal server error in AI sentence structure generator.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in AI sentence structure generator.',
+          })
+        );
       }
     }
   });
@@ -79,9 +95,12 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error ? err.message : 'Unable to validate authentication session.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Unable to validate authentication session.',
+          })
+        );
       }
     }
   });
@@ -101,9 +120,12 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error ? err.message : 'Internal server error in admin user management.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in admin user management.',
+          })
+        );
       }
     }
   });
@@ -123,9 +145,86 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error ? err.message : 'Internal server error in admin user management.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in admin user management.',
+          })
+        );
+      }
+    }
+  });
+
+  // Server-side Admin Bulk Vocabulary Import APIs (Admin-authenticated)
+  app.all('/api/admin/bulk-import/jobs', async (req, res) => {
+    try {
+      await handleBulkImportJobsRequest(
+        {
+          method: req.method,
+          url: req.originalUrl || req.url,
+          headers: req.headers,
+          body: req.body,
+          ip: req.ip,
+        },
+        res
+      );
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in bulk vocabulary import jobs.',
+          })
+        );
+      }
+    }
+  });
+
+  app.all('/api/admin/bulk-import/jobs/:id', async (req, res) => {
+    try {
+      await handleBulkImportJobByIdRequest(
+        {
+          method: req.method,
+          url: req.originalUrl || req.url,
+          headers: req.headers,
+          body: req.body,
+          ip: req.ip,
+        },
+        res,
+        { jobId: req.params.id }
+      );
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in bulk vocabulary import job status.',
+          })
+        );
+      }
+    }
+  });
+
+  app.all('/api/admin/bulk-import/process-batch', async (req, res) => {
+    try {
+      await handleBulkImportProcessBatchRequest(
+        {
+          method: req.method,
+          url: req.originalUrl || req.url,
+          headers: req.headers,
+          body: req.body,
+          ip: req.ip,
+        },
+        res
+      );
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in bulk vocabulary batch processor.',
+          })
+        );
       }
     }
   });
@@ -144,11 +243,12 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Internal server error in sentence practice evaluator.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in sentence practice evaluator.',
+          })
+        );
       }
     }
   });
@@ -167,11 +267,12 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Internal server error in AI practice generator.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in AI practice generator.',
+          })
+        );
       }
     }
   });
@@ -190,18 +291,19 @@ async function startServer() {
       );
     } catch (err) {
       if (!res.headersSent) {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Internal server error in AI practice evaluator.';
-        res.status(500).json({ error: message });
+        res.status(500).json(
+          buildApiErrorBody(err, {
+            code: 'INTERNAL_ERROR',
+            fallback: 'Internal server error in AI practice evaluator.',
+          })
+        );
       }
     }
   });
 
   // Ensure unknown /api/* routes and /api JSON body parse errors never fall through to HTML
   app.use('/api', (_req, res) => {
-    res.status(404).json({ error: 'API route not found.' });
+    res.status(404).json(buildApiErrorBody('API route not found.', { code: 'NOT_FOUND' }));
   });
 
   app.use(
@@ -213,15 +315,13 @@ async function startServer() {
       _next: express.NextFunction
     ) => {
       if (res.headersSent) return;
-      const status =
-        typeof err?.status === 'number'
-          ? err.status
-          : typeof err?.statusCode === 'number'
-            ? err.statusCode
-            : 400;
-      res.status(status >= 400 && status < 600 ? status : 400).json({
-        error: err?.message || 'Invalid API request.',
-      });
+      const status = extractStatusCode(err, 400);
+      res.status(status).json(
+        buildApiErrorBody(err, {
+          code: status === 413 ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
+          fallback: 'Invalid API request.',
+        })
+      );
     }
   );
 
@@ -237,8 +337,8 @@ async function startServer() {
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.get('/{*splat}', (req, res) => {
-        if (req.path.startsWith('/api')) {
-          res.status(404).json({ error: 'API route not found.' });
+        if (req.path === '/api' || req.path.startsWith('/api/')) {
+          res.status(404).json(buildApiErrorBody('API route not found.', { code: 'NOT_FOUND' }));
           return;
         }
         res.sendFile(path.join(distDir, 'index.html'));
