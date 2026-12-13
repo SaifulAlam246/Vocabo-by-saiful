@@ -368,7 +368,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
             <button
               type="button"
               onClick={() => onOpenVocabulary(currentLesson.id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/40 border border-blue-200/90 dark:border-blue-800/70 text-blue-800 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/40 border border-blue-200/90 dark:border-blue-800/70 text-blue-800 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Vocabulary Cards</span>
@@ -378,7 +378,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
           <button
             type="button"
             onClick={() => onToggleFocusMode(!focusMode)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
           >
             {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             <span>{focusMode ? 'Exit Focus Mode' : 'Focus Mode'}</span>
@@ -427,7 +427,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setPracticeMode('full')}
-                  className={`px-3 py-1.5 min-h-[40px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors ${
+                  className={`px-3 py-1.5 min-h-[44px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors ${
                     practiceMode === 'full'
                       ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
@@ -441,7 +441,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     setPracticeMode('paragraph');
                     setParagraphIndex(0);
                   }}
-                  className={`px-3 py-1.5 min-h-[40px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors ${
+                  className={`px-3 py-1.5 min-h-[44px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors ${
                     practiceMode === 'paragraph'
                       ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'
@@ -455,14 +455,14 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
             {/* Typography & Display Controls */}
             <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-stone-200/80 dark:border-slate-800 text-xs">
               {/* Font Size */}
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <span className="text-slate-500 dark:text-slate-400 mr-1">Font:</span>
                 {(['sm', 'md', 'lg', 'xl'] as const).map((sz) => (
                   <button
                     key={sz}
                     type="button"
                     onClick={() => setFontSize(sz)}
-                    className={`px-2.5 py-1.5 rounded-md font-mono-num uppercase ${
+                    className={`px-3 py-1.5 min-h-[44px] sm:min-h-[32px] rounded-md font-mono-num uppercase ${
                       fontSize === sz
                         ? 'bg-blue-700 text-white font-semibold'
                         : 'bg-[#F1F0EB] dark:bg-slate-800 text-slate-700 dark:text-slate-300'
@@ -474,14 +474,14 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
               </div>
 
               {/* Line Spacing */}
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <span className="text-slate-500 dark:text-slate-400 mr-1">Spacing:</span>
                 {(['compact', 'comfortable', 'relaxed'] as const).map((sp) => (
                   <button
                     key={sp}
                     type="button"
                     onClick={() => setLineSpacing(sp)}
-                    className={`px-2.5 py-1.5 rounded-md capitalize ${
+                    className={`px-3 py-1.5 min-h-[44px] sm:min-h-[32px] rounded-md capitalize ${
                       lineSpacing === sp
                         ? 'bg-blue-700 text-white font-semibold'
                         : 'bg-[#F1F0EB] dark:bg-slate-800 text-slate-700 dark:text-slate-300'
@@ -493,14 +493,14 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
               </div>
 
               {/* Reading Theme */}
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <span className="text-slate-500 dark:text-slate-400 mr-1">Theme:</span>
                 {(['auto', 'light', 'sepia', 'dark'] as const).map((th) => (
                   <button
                     key={th}
                     type="button"
                     onClick={() => setReadingTheme(th)}
-                    className={`px-2.5 py-1.5 rounded-md capitalize ${
+                    className={`px-3 py-1.5 min-h-[44px] sm:min-h-[32px] rounded-md capitalize ${
                       readingTheme === th
                         ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
                         : 'bg-[#F1F0EB] dark:bg-slate-800 text-slate-700 dark:text-slate-300'
@@ -636,7 +636,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
               <button
                 type="button"
                 onClick={() => onMarkStoryCompleted(currentLesson.id)}
-                className={`inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
                   currentLesson.storyCompleted
                     ? 'bg-emerald-600 text-white'
                     : 'bg-blue-700 text-white hover:bg-blue-800'
@@ -657,12 +657,12 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                   {renderInteractiveParagraph(paragraphs[paragraphIndex] || '')}
                 </p>
 
-                <div className="flex items-center justify-between pt-4 border-t border-current/10">
+                <div className="flex items-center justify-between gap-2 pt-4 border-t border-current/10">
                   <button
                     type="button"
                     disabled={paragraphIndex === 0}
                     onClick={() => setParagraphIndex((i) => Math.max(0, i - 1))}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-xs font-medium border border-current/20 disabled:opacity-35"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-medium border border-current/20 disabled:opacity-35"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>Previous Paragraph</span>
@@ -674,7 +674,7 @@ export const ReadingModeView: React.FC<ReadingModeViewProps> = ({
                     onClick={() =>
                       setParagraphIndex((i) => Math.min(paragraphs.length - 1, i + 1))
                     }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-35"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-semibold bg-blue-700 text-white hover:bg-blue-800 disabled:opacity-35"
                   >
                     <span>Next Paragraph</span>
                     <ArrowRight className="w-3.5 h-3.5" />

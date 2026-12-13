@@ -129,10 +129,10 @@ export const VocabularyCard: React.FC<VocabularyCardProps> = React.memo(({
     <article
       className={`${animationClass} rounded-2xl bg-gradient-to-b from-white to-[#FAFAF7] dark:from-[#111827] dark:to-[#0F172A] border border-stone-200/90 dark:border-slate-800 shadow-[0_14px_34px_-16px_rgba(15,23,42,0.12)] dark:shadow-[0_16px_38px_-14px_rgba(0,0,0,0.5)] overflow-hidden`}
     >
-      <div className="p-5 sm:p-8 space-y-6">
+      <div className="p-4 sm:p-8 space-y-5 sm:space-y-6">
         {/* Top Metadata & Card Utilities */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex items-start justify-between gap-2 sm:gap-3">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
             <span className="font-mono-num font-semibold text-blue-700 dark:text-blue-400">
               Word {wordNumber} of {totalWords}
             </span>
@@ -208,25 +208,26 @@ export const VocabularyCard: React.FC<VocabularyCardProps> = React.memo(({
           </div>
         </div>
 
-        {/* Hero English Word + Dual Accent Pronunciation */}
-        <div className="space-y-4">
+        {/* Hero English Word + Compact Dual Accent Pronunciation */}
+        <div className="space-y-3.5">
           <h2 className="font-display font-bold text-3xl sm:text-4xl lg:text-[2.65rem] tracking-tight text-slate-900 dark:text-slate-50 leading-[1.12] break-words">
             {word.word}
           </h2>
 
-          {/* Strict British (en-GB) & American (en-US) Audio Controls */}
-          <div className="space-y-2.5 no-print">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* Compact British (en-GB) & American (en-US) Audio Controls */}
+          <div className="space-y-2 no-print">
+            <div className="grid grid-cols-2 sm:inline-flex sm:flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => void handlePlayAccent('en-GB')}
+                aria-label="British Pronunciation"
                 aria-pressed={isUkActive}
                 title={
                   ukVoice
                     ? `British English (${ukVoice.name} · ${ukVoice.lang})`
                     : 'British English (en-GB)'
                 }
-                className={`inline-flex items-center justify-center gap-2.5 px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-medium border transition-colors ${
+                className={`inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-2 min-h-[44px] rounded-xl text-xs sm:text-sm font-medium border transition-colors ${
                   isUkActive
                     ? 'bg-blue-700 text-white border-blue-700 dark:bg-blue-600 dark:border-blue-500'
                     : 'bg-white/90 dark:bg-slate-900/80 border-stone-200/90 dark:border-slate-700/90 text-slate-800 dark:text-slate-100 hover:border-blue-600/50 hover:bg-blue-50/50 dark:hover:bg-slate-800'
@@ -239,23 +240,24 @@ export const VocabularyCard: React.FC<VocabularyCardProps> = React.memo(({
                 )}
                 <span>
                   {isUkActive && audioStatus === 'loading'
-                    ? 'Loading British…'
+                    ? 'Loading UK…'
                     : isUkActive && audioStatus === 'playing'
-                      ? 'Playing British (en-GB)'
-                      : '🇬🇧 British Pronunciation'}
+                      ? 'Playing UK'
+                      : '🇬🇧 British'}
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => void handlePlayAccent('en-US')}
+                aria-label="American Pronunciation"
                 aria-pressed={isUsActive}
                 title={
                   usVoice
                     ? `American English (${usVoice.name} · ${usVoice.lang})`
                     : 'American English (en-US)'
                 }
-                className={`inline-flex items-center justify-center gap-2.5 px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-medium border transition-colors ${
+                className={`inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-2 min-h-[44px] rounded-xl text-xs sm:text-sm font-medium border transition-colors ${
                   isUsActive
                     ? 'bg-blue-700 text-white border-blue-700 dark:bg-blue-600 dark:border-blue-500'
                     : 'bg-white/90 dark:bg-slate-900/80 border-stone-200/90 dark:border-slate-700/90 text-slate-800 dark:text-slate-100 hover:border-blue-600/50 hover:bg-blue-50/50 dark:hover:bg-slate-800'
@@ -268,10 +270,10 @@ export const VocabularyCard: React.FC<VocabularyCardProps> = React.memo(({
                 )}
                 <span>
                   {isUsActive && audioStatus === 'loading'
-                    ? 'Loading American…'
+                    ? 'Loading US…'
                     : isUsActive && audioStatus === 'playing'
-                      ? 'Playing American (en-US)'
-                      : '🇺🇸 American Pronunciation'}
+                      ? 'Playing US'
+                      : '🇺🇸 American'}
                 </span>
               </button>
             </div>
@@ -290,7 +292,7 @@ export const VocabularyCard: React.FC<VocabularyCardProps> = React.memo(({
         </div>
 
         {/* Simple Bangla Meaning */}
-        <section className="pt-5 border-t border-stone-200/80 dark:border-slate-800/90">
+        <section className="pt-4 sm:pt-5 border-t border-stone-200/80 dark:border-slate-800/90">
           <div className="text-[11px] font-semibold uppercase tracking-[0.09em] text-slate-500 dark:text-slate-400 mb-1.5">
             Simple Bangla Meaning
           </div>

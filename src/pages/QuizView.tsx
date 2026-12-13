@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -95,6 +95,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [answeredItems, setAnsweredItems] = useState<AnsweredItem[]>([]);
   const [currentScopeLabel, setCurrentScopeLabel] = useState('All Words');
+  const questionCardRef = useRef<HTMLElement | null>(null);
 
   const allPool = useMemo(() => {
     const items: Array<{ word: VocabWord; lesson: Lesson }> = [];
@@ -428,6 +429,22 @@ export const QuizView: React.FC<QuizViewProps> = ({
     if (qIndex + 1 < questions.length) {
       setQIndex((prev) => prev + 1);
       setSelectedOption(null);
+      if (typeof window !== 'undefined') {
+        const reduced =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const performScroll = () => {
+          questionCardRef.current?.scrollIntoView({
+            behavior: reduced ? 'auto' : 'smooth',
+            block: 'start',
+          });
+        };
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(performScroll);
+        } else {
+          performScroll();
+        }
+      }
     } else {
       const score = answeredItems.filter((a) => a.isCorrect).length;
       const total = questions.length;
@@ -583,7 +600,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       key={cnt}
                       type="button"
                       onClick={() => setQuestionCount(cnt)}
-                      className={`flex-1 py-2.5 min-h-[42px] rounded-lg text-sm font-mono-num font-semibold border transition-colors ${
+                      className={`flex-1 py-2.5 min-h-[44px] rounded-lg text-sm font-mono-num font-semibold border transition-colors ${
                         questionCount === cnt
                           ? 'bg-blue-700 border-blue-700 text-white'
                           : 'border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-800'
@@ -605,7 +622,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
                       key={sc}
                       type="button"
                       onClick={() => setScope(sc)}
-                      className={`flex-1 py-2.5 min-h-[42px] rounded-lg text-xs font-semibold border capitalize transition-colors ${
+                      className={`flex-1 py-2.5 min-h-[44px] rounded-lg text-xs font-semibold border capitalize transition-colors ${
                         scope === sc
                           ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900'
                           : 'border-stone-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-800'
@@ -719,7 +736,10 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </div>
 
           {/* Question Card */}
-          <section className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-7 space-y-6">
+          <section
+            ref={questionCardRef}
+            className="scroll-mt-16 lg:scroll-mt-6 rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-5 sm:p-7 space-y-6"
+          >
             <div>
               <div className="text-xs font-semibold uppercase tracking-[0.06em] text-blue-700 dark:text-blue-400">
                 {currentQuestion.promptLabel}

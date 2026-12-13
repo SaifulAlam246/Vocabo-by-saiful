@@ -102,7 +102,7 @@ export const PartsAndLessonsView: React.FC<PartsAndLessonsViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('parts')}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 viewMode === 'parts'
                   ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -114,7 +114,7 @@ export const PartsAndLessonsView: React.FC<PartsAndLessonsViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('lessons')}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 viewMode === 'lessons'
                   ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -240,7 +240,7 @@ export const PartsAndLessonsView: React.FC<PartsAndLessonsViewProps> = ({
                       setStatusFilter(status);
                       setLessonPage(1);
                     }}
-                    className={`px-3 py-2 min-h-[40px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    className={`px-3 py-2 min-h-[44px] sm:min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                       statusFilter === status
                         ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'

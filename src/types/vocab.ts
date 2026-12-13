@@ -67,6 +67,8 @@ export interface Lesson {
   storyCompleted?: boolean;
   storyCompletedAt?: string;
   lastStudiedAt?: string;
+  currentWordIndex?: number;
+  viewedWordIds?: string[];
   createdAt: string;
   updatedAt: string;
 }

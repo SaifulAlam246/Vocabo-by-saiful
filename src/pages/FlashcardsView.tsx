@@ -213,7 +213,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
           type="button"
           onClick={handleShuffle}
           disabled={deck.length <= 1}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap"
         >
           <Shuffle className="w-3.5 h-3.5" />
           <span>Shuffle Deck</span>

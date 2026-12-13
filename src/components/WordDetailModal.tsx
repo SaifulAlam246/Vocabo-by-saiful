@@ -1,7 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Copy, Star, Volume2, X } from 'lucide-react';
 import { Lesson, VocabWord } from '../types/vocab';
-import { isSpeechSynthesisSupported, PronunciationAccent, speakEnglishText } from '../utils/speech';
+import {
+  isSpeechSynthesisSupported,
+  PronunciationAccent,
+  speakEnglishText,
+  stopSpeech,
+} from '../utils/speech';
 
 export interface WordOccurrence {
   word: VocabWord;
@@ -30,6 +35,12 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
   );
   const [speakingAccent, setSpeakingAccent] = useState<PronunciationAccent | null>(null);
   const speechSupported = useMemo(() => isSpeechSynthesisSupported(), []);
+
+  useEffect(() => {
+    return () => {
+      stopSpeech();
+    };
+  }, []);
 
   if (occurrences.length === 0) return null;
 
@@ -80,30 +91,32 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
               {word.word}
             </h2>
             {speechSupported && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleSpeak('en-US')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
-                    speakingAccent === 'en-US'
-                      ? 'border-blue-700 bg-blue-700 text-white'
-                      : 'border-stone-200 dark:border-slate-700 bg-[#F7F7F4] dark:bg-[#0B1120] text-slate-700 dark:text-slate-200 hover:border-blue-600'
-                  }`}
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  <span>US</span>
-                </button>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleSpeak('en-GB')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
+                  aria-label="British Pronunciation"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
                     speakingAccent === 'en-GB'
                       ? 'border-blue-700 bg-blue-700 text-white'
                       : 'border-stone-200 dark:border-slate-700 bg-[#F7F7F4] dark:bg-[#0B1120] text-slate-700 dark:text-slate-200 hover:border-blue-600'
                   }`}
                 >
                   <Volume2 className="w-3.5 h-3.5" />
-                  <span>UK</span>
+                  <span>🇬🇧 UK</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSpeak('en-US')}
+                  aria-label="American Pronunciation"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                    speakingAccent === 'en-US'
+                      ? 'border-blue-700 bg-blue-700 text-white'
+                      : 'border-stone-200 dark:border-slate-700 bg-[#F7F7F4] dark:bg-[#0B1120] text-slate-700 dark:text-slate-200 hover:border-blue-600'
+                  }`}
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>🇺🇸 US</span>
                 </button>
               </div>
             )}
@@ -119,7 +132,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                 )
               }
               aria-label="Copy word details"
-              className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-stone-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+              className="inline-flex items-center justify-center w-11 h-11 sm:w-10 sm:h-10 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-stone-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
             >
               <Copy className="w-4 h-4" />
             </button>
@@ -127,7 +140,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
               type="button"
               onClick={() => onToggleFavorite(lesson.id, word.id)}
               aria-label="Toggle favorite"
-              className={`inline-flex items-center justify-center w-10 h-10 rounded-lg ${
+              className={`inline-flex items-center justify-center w-11 h-11 sm:w-10 sm:h-10 rounded-lg ${
                 word.isFavorite
                   ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40'
                   : 'text-slate-400 hover:text-amber-500 hover:bg-stone-100 dark:hover:bg-slate-800'
@@ -137,9 +150,12 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                stopSpeech();
+                onClose();
+              }}
               aria-label="Close modal"
-              className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-stone-100 dark:hover:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex items-center justify-center w-11 h-11 sm:w-10 sm:h-10 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-stone-100 dark:hover:text-slate-200 dark:hover:bg-slate-800"
             >
               <X className="w-5 h-5" />
             </button>
@@ -157,8 +173,12 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                 <button
                   key={`${occ.lesson.id}_${occ.word.id}`}
                   type="button"
-                  onClick={() => setActiveIdx(idx)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors font-mono-num ${
+                  onClick={() => {
+                    stopSpeech();
+                    setSpeakingAccent(null);
+                    setActiveIdx(idx);
+                  }}
+                  className={`px-3 py-1.5 min-h-[44px] sm:min-h-[32px] rounded-md text-xs font-medium transition-colors font-mono-num ${
                     idx === activeIdx
                       ? 'bg-blue-700 text-white'
                       : 'bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-stone-100 dark:hover:bg-slate-800'
@@ -257,10 +277,11 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
             <button
               type="button"
               onClick={() => {
+                stopSpeech();
                 onClose();
                 onOpenLesson(lesson.id);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors whitespace-nowrap"
             >
               <span>Open Lesson {lesson.lessonCode}</span>
               <ArrowUpRight className="w-4 h-4" />

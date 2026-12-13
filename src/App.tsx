@@ -76,6 +76,7 @@ import {
 } from './services/supabaseAuthService';
 import {
   fetchUserCloudProgress,
+  flushUserCloudProgressKeepalive,
   upsertUserCloudProgress,
 } from './services/supabaseProgressService';
 import {
@@ -101,7 +102,10 @@ import {
   hasMeaningfulPersonalProgress,
   isCurriculumCacheFresh,
   loadCachedSupabaseCurriculum,
+  loadCloudSyncMeta,
   loadPersonalProgress,
+  markCloudProgressDirty,
+  markCloudProgressSynced,
   mergePersonalProgress,
   PersonalProgressStore,
   saveCachedSupabaseCurriculum,
@@ -391,11 +395,27 @@ export default function App() {
 
   const authSeqRef = useRef(0);
   const currentUserIdRef = useRef<string | null>(null);
+  const latestAccessTokenRef = useRef<string | null>(null);
   const hydratedCloudUserIdRef = useRef<string | null>(null);
+  const lastSyncedServerUpdatedAtRef = useRef<string | null>(null);
   const pendingCloudSyncRef = useRef(false);
   const cloudSyncDebounceRef = useRef<number | null>(null);
+  const inFlightCloudHydrationRef = useRef<Promise<void> | null>(null);
+  const inFlightCloudFlushRef = useRef<Promise<boolean> | null>(null);
+  const queuedCloudFlushRef = useRef(false);
   const sessionExpiresAtRef = useRef<number | null>(null);
   const expiringSessionRef = useRef(false);
+  const [cloudProgressState, setCloudProgressState] = useState<{
+    status: 'idle' | 'loading' | 'hydrated' | 'error' | 'missing_table';
+    syncing: boolean;
+    error: string | null;
+    lastSyncedAt: string | null;
+  }>({
+    status: 'idle',
+    syncing: false,
+    error: null,
+    lastSyncedAt: null,
+  });
   const callbackHandledRef = useRef(false);
   const callbackModeRef = useRef<boolean>(
     typeof window !== 'undefined'
@@ -506,7 +526,7 @@ export default function App() {
     }
   }, [localStore]);
 
-  // Persist personal progress to user-scoped localStorage immediately on change
+  // Safety mirror: persist personal/sentence/studio progress whenever React state settles (covers edge cases)
   useEffect(() => {
     if (isSupabaseConfigured) {
       if (adminAuth.userId) {
@@ -517,7 +537,6 @@ export default function App() {
     }
   }, [personalProgress, adminAuth.userId]);
 
-  // Persist Sentence Structures personal progress separately (user-scoped when Supabase is active)
   useEffect(() => {
     if (isSupabaseConfigured) {
       if (adminAuth.userId) {
@@ -528,7 +547,6 @@ export default function App() {
     }
   }, [sentenceProgress, adminAuth.userId]);
 
-  // Persist Phase 4 Practice Studio personal progress separately (user-scoped when Supabase is active)
   useEffect(() => {
     if (isSupabaseConfigured) {
       if (adminAuth.userId) {
@@ -703,38 +721,499 @@ export default function App() {
     }
   }, []);
 
-  const flushCloudProgressNow = useCallback(async (targetUserId: string | null) => {
-    if (!isSupabaseConfigured || !targetUserId) return;
-    if (hydratedCloudUserIdRef.current !== targetUserId) return;
-    if (cloudSyncDebounceRef.current !== null) {
-      window.clearTimeout(cloudSyncDebounceRef.current);
-      cloudSyncDebounceRef.current = null;
+  const hydrateAndSyncUserProgress = useCallback(async (uid: string): Promise<void> => {
+    if (!isSupabaseConfigured || !uid) return;
+    if (inFlightCloudHydrationRef.current) {
+      return inFlightCloudHydrationRef.current;
     }
 
-    const snapshot = latestProgressRef.current;
-    const res = await upsertUserCloudProgress(targetUserId, {
-      vocabProgress: snapshot.personal,
-      sentenceProgress: snapshot.sentence,
-      practiceStudioProgress: snapshot.studio,
-    });
+    const task = (async () => {
+      const syncMeta = loadCloudSyncMeta(uid);
+      setCloudProgressState((prev) => ({
+        status: hydratedCloudUserIdRef.current === uid ? prev.status : 'loading',
+        syncing: true,
+        error: null,
+        lastSyncedAt: prev.lastSyncedAt ?? syncMeta.lastSyncedAt,
+      }));
 
-    if (res.ok || res.missingTable) {
-      pendingCloudSyncRef.current = false;
-    } else {
-      pendingCloudSyncRef.current = true;
+      const cloudRes = await fetchUserCloudProgress(uid);
+      if (currentUserIdRef.current !== uid) return;
+
+      const currentLocalVocab = latestProgressRef.current.personal;
+      const currentLocalSentence = latestProgressRef.current.sentence;
+      const currentLocalStudio = latestProgressRef.current.studio;
+
+      if (cloudRes.status === 'found') {
+        const mergedVocab = mergePersonalProgress(cloudRes.data.vocabProgress, currentLocalVocab);
+        const mergedSentence = mergeSentenceProgress(
+          cloudRes.data.sentenceProgress,
+          currentLocalSentence
+        );
+        const mergedStudio = mergePracticeStudioProgress(
+          cloudRes.data.practiceStudioProgress,
+          currentLocalStudio
+        );
+
+        savePersonalProgress(mergedVocab, uid);
+        saveSentenceProgress(mergedSentence, uid);
+        savePracticeStudioProgress(mergedStudio, uid);
+
+        latestProgressRef.current = {
+          personal: mergedVocab,
+          sentence: mergedSentence,
+          studio: mergedStudio,
+        };
+        setPersonalProgress(mergedVocab);
+        setSentenceProgress(mergedSentence);
+        setPracticeStudioProgress(mergedStudio);
+
+        hydratedCloudUserIdRef.current = uid;
+        lastSyncedServerUpdatedAtRef.current = cloudRes.data.updatedAt;
+
+        const localHadUnsynced =
+          syncMeta.dirty ||
+          hasMeaningfulPersonalProgress(currentLocalVocab) ||
+          hasMeaningfulSentenceProgress(currentLocalSentence) ||
+          hasMeaningfulPracticeStudioProgress(currentLocalStudio);
+
+        if (localHadUnsynced) {
+          const pushRes = await upsertUserCloudProgress(
+            uid,
+            {
+              vocabProgress: mergedVocab,
+              sentenceProgress: mergedSentence,
+              practiceStudioProgress: mergedStudio,
+            },
+            {
+              expectedServerUpdatedAt: cloudRes.data.updatedAt,
+              mergeWithCloud: (cloudSnapshot, localPayload) => ({
+                vocabProgress: mergePersonalProgress(
+                  cloudSnapshot.vocabProgress,
+                  localPayload.vocabProgress
+                ),
+                sentenceProgress: mergeSentenceProgress(
+                  cloudSnapshot.sentenceProgress,
+                  localPayload.sentenceProgress
+                ),
+                practiceStudioProgress: mergePracticeStudioProgress(
+                  cloudSnapshot.practiceStudioProgress,
+                  localPayload.practiceStudioProgress
+                ),
+              }),
+            }
+          );
+          if (currentUserIdRef.current !== uid) return;
+          if (pushRes.mergedPayload) {
+            savePersonalProgress(pushRes.mergedPayload.vocabProgress, uid);
+            saveSentenceProgress(pushRes.mergedPayload.sentenceProgress, uid);
+            savePracticeStudioProgress(pushRes.mergedPayload.practiceStudioProgress, uid);
+            latestProgressRef.current = {
+              personal: pushRes.mergedPayload.vocabProgress,
+              sentence: pushRes.mergedPayload.sentenceProgress,
+              studio: pushRes.mergedPayload.practiceStudioProgress,
+            };
+            setPersonalProgress(pushRes.mergedPayload.vocabProgress);
+            setSentenceProgress(pushRes.mergedPayload.sentenceProgress);
+            setPracticeStudioProgress(pushRes.mergedPayload.practiceStudioProgress);
+          }
+          if (pushRes.ok) {
+            pendingCloudSyncRef.current = false;
+            lastSyncedServerUpdatedAtRef.current =
+              pushRes.updatedAt ?? cloudRes.data.updatedAt ?? new Date().toISOString();
+            markCloudProgressSynced(uid, lastSyncedServerUpdatedAtRef.current);
+            setCloudProgressState({
+              status: 'hydrated',
+              syncing: false,
+              error: null,
+              lastSyncedAt: new Date().toISOString(),
+            });
+          } else if (pushRes.missingTable) {
+            pendingCloudSyncRef.current = false;
+            setCloudProgressState({
+              status: 'missing_table',
+              syncing: false,
+              error: pushRes.error || null,
+              lastSyncedAt: syncMeta.lastSyncedAt,
+            });
+          } else {
+            pendingCloudSyncRef.current = true;
+            setCloudProgressState({
+              status: 'hydrated',
+              syncing: false,
+              error: pushRes.error || 'Could not save latest progress to cloud.',
+              lastSyncedAt: syncMeta.lastSyncedAt,
+            });
+          }
+        } else {
+          pendingCloudSyncRef.current = false;
+          markCloudProgressSynced(uid, cloudRes.data.updatedAt);
+          setCloudProgressState({
+            status: 'hydrated',
+            syncing: false,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+          });
+        }
+      } else if (cloudRes.status === 'empty') {
+        hydratedCloudUserIdRef.current = uid;
+        lastSyncedServerUpdatedAtRef.current = null;
+        const localHadData =
+          syncMeta.dirty ||
+          hasMeaningfulPersonalProgress(currentLocalVocab) ||
+          hasMeaningfulSentenceProgress(currentLocalSentence) ||
+          hasMeaningfulPracticeStudioProgress(currentLocalStudio);
+
+        if (localHadData) {
+          const pushRes = await upsertUserCloudProgress(
+            uid,
+            {
+              vocabProgress: currentLocalVocab,
+              sentenceProgress: currentLocalSentence,
+              practiceStudioProgress: currentLocalStudio,
+            },
+            {
+              expectedServerUpdatedAt: null,
+              mergeWithCloud: (cloudSnapshot, localPayload) => ({
+                vocabProgress: mergePersonalProgress(
+                  cloudSnapshot.vocabProgress,
+                  localPayload.vocabProgress
+                ),
+                sentenceProgress: mergeSentenceProgress(
+                  cloudSnapshot.sentenceProgress,
+                  localPayload.sentenceProgress
+                ),
+                practiceStudioProgress: mergePracticeStudioProgress(
+                  cloudSnapshot.practiceStudioProgress,
+                  localPayload.practiceStudioProgress
+                ),
+              }),
+            }
+          );
+          if (currentUserIdRef.current !== uid) return;
+          if (pushRes.mergedPayload) {
+            savePersonalProgress(pushRes.mergedPayload.vocabProgress, uid);
+            saveSentenceProgress(pushRes.mergedPayload.sentenceProgress, uid);
+            savePracticeStudioProgress(pushRes.mergedPayload.practiceStudioProgress, uid);
+            latestProgressRef.current = {
+              personal: pushRes.mergedPayload.vocabProgress,
+              sentence: pushRes.mergedPayload.sentenceProgress,
+              studio: pushRes.mergedPayload.practiceStudioProgress,
+            };
+            setPersonalProgress(pushRes.mergedPayload.vocabProgress);
+            setSentenceProgress(pushRes.mergedPayload.sentenceProgress);
+            setPracticeStudioProgress(pushRes.mergedPayload.practiceStudioProgress);
+          }
+          if (pushRes.ok) {
+            pendingCloudSyncRef.current = false;
+            lastSyncedServerUpdatedAtRef.current = pushRes.updatedAt ?? new Date().toISOString();
+            markCloudProgressSynced(uid, lastSyncedServerUpdatedAtRef.current);
+            setCloudProgressState({
+              status: 'hydrated',
+              syncing: false,
+              error: null,
+              lastSyncedAt: new Date().toISOString(),
+            });
+          } else if (pushRes.missingTable) {
+            pendingCloudSyncRef.current = false;
+            setCloudProgressState({
+              status: 'missing_table',
+              syncing: false,
+              error: pushRes.error || null,
+              lastSyncedAt: syncMeta.lastSyncedAt,
+            });
+          } else {
+            pendingCloudSyncRef.current = true;
+            setCloudProgressState({
+              status: 'hydrated',
+              syncing: false,
+              error: pushRes.error || 'Could not save initial progress to cloud.',
+              lastSyncedAt: syncMeta.lastSyncedAt,
+            });
+          }
+        } else {
+          pendingCloudSyncRef.current = false;
+          markCloudProgressSynced(uid, null);
+          setCloudProgressState({
+            status: 'hydrated',
+            syncing: false,
+            error: null,
+            lastSyncedAt: new Date().toISOString(),
+          });
+        }
+      } else if (cloudRes.status === 'missing_table') {
+        hydratedCloudUserIdRef.current = uid;
+        pendingCloudSyncRef.current = false;
+        setCloudProgressState({
+          status: 'missing_table',
+          syncing: false,
+          error: cloudRes.error,
+          lastSyncedAt: syncMeta.lastSyncedAt,
+        });
+      } else {
+        // CRITICAL: Never mark hydrated on error; prevents overwriting real Supabase progress with incomplete local state!
+        hydratedCloudUserIdRef.current = null;
+        pendingCloudSyncRef.current = syncMeta.dirty;
+        setCloudProgressState((prev) => ({
+          status: 'error',
+          syncing: false,
+          error: cloudRes.error || 'Could not restore progress from Supabase.',
+          lastSyncedAt: prev.lastSyncedAt ?? syncMeta.lastSyncedAt,
+        }));
+      }
+    })();
+
+    inFlightCloudHydrationRef.current = task;
+    try {
+      await task;
+    } finally {
+      if (inFlightCloudHydrationRef.current === task) {
+        inFlightCloudHydrationRef.current = null;
+      }
     }
   }, []);
 
+  const flushCloudProgressNow = useCallback(
+    async (targetUserId: string | null, options?: { keepalive?: boolean }): Promise<boolean> => {
+      if (!isSupabaseConfigured || !targetUserId) return false;
+      if (cloudSyncDebounceRef.current !== null) {
+        window.clearTimeout(cloudSyncDebounceRef.current);
+        cloudSyncDebounceRef.current = null;
+      }
+
+      // If cloud has not hydrated yet, NEVER overwrite server data directly; re-hydrate & merge instead
+      if (hydratedCloudUserIdRef.current !== targetUserId) {
+        if (options?.keepalive) {
+          // Local copy is already persisted synchronously; wait until next session/online to safely merge-and-sync
+          return false;
+        }
+        await hydrateAndSyncUserProgress(targetUserId);
+        return hydratedCloudUserIdRef.current === targetUserId && !pendingCloudSyncRef.current;
+      }
+
+      if (options?.keepalive) {
+        flushUserCloudProgressKeepalive(
+          targetUserId,
+          {
+            vocabProgress: latestProgressRef.current.personal,
+            sentenceProgress: latestProgressRef.current.sentence,
+            practiceStudioProgress: latestProgressRef.current.studio,
+          },
+          latestAccessTokenRef.current
+        );
+      }
+
+      if (inFlightCloudFlushRef.current) {
+        queuedCloudFlushRef.current = true;
+        return inFlightCloudFlushRef.current;
+      }
+
+      const runFlush = async (): Promise<boolean> => {
+        setCloudProgressState((prev) => ({ ...prev, syncing: true }));
+        let succeeded = false;
+
+        do {
+          queuedCloudFlushRef.current = false;
+          if (currentUserIdRef.current !== targetUserId) break;
+
+          const snapshot = latestProgressRef.current;
+          const res = await upsertUserCloudProgress(
+            targetUserId,
+            {
+              vocabProgress: snapshot.personal,
+              sentenceProgress: snapshot.sentence,
+              practiceStudioProgress: snapshot.studio,
+            },
+            {
+              expectedServerUpdatedAt: lastSyncedServerUpdatedAtRef.current,
+              mergeWithCloud: (cloudSnapshot, localPayload) => ({
+                vocabProgress: mergePersonalProgress(
+                  cloudSnapshot.vocabProgress,
+                  localPayload.vocabProgress
+                ),
+                sentenceProgress: mergeSentenceProgress(
+                  cloudSnapshot.sentenceProgress,
+                  localPayload.sentenceProgress
+                ),
+                practiceStudioProgress: mergePracticeStudioProgress(
+                  cloudSnapshot.practiceStudioProgress,
+                  localPayload.practiceStudioProgress
+                ),
+              }),
+            }
+          );
+
+          if (currentUserIdRef.current !== targetUserId) break;
+
+          if (res.mergedPayload) {
+            savePersonalProgress(res.mergedPayload.vocabProgress, targetUserId);
+            saveSentenceProgress(res.mergedPayload.sentenceProgress, targetUserId);
+            savePracticeStudioProgress(res.mergedPayload.practiceStudioProgress, targetUserId);
+            latestProgressRef.current = {
+              personal: res.mergedPayload.vocabProgress,
+              sentence: res.mergedPayload.sentenceProgress,
+              studio: res.mergedPayload.practiceStudioProgress,
+            };
+            setPersonalProgress(res.mergedPayload.vocabProgress);
+            setSentenceProgress(res.mergedPayload.sentenceProgress);
+            setPracticeStudioProgress(res.mergedPayload.practiceStudioProgress);
+          }
+
+          if (res.ok) {
+            pendingCloudSyncRef.current = queuedCloudFlushRef.current;
+            lastSyncedServerUpdatedAtRef.current = res.updatedAt ?? new Date().toISOString();
+            if (!queuedCloudFlushRef.current) {
+              markCloudProgressSynced(targetUserId, lastSyncedServerUpdatedAtRef.current);
+            }
+            setCloudProgressState({
+              status: 'hydrated',
+              syncing: queuedCloudFlushRef.current,
+              error: null,
+              lastSyncedAt: new Date().toISOString(),
+            });
+            succeeded = true;
+          } else if (res.missingTable) {
+            pendingCloudSyncRef.current = false;
+            queuedCloudFlushRef.current = false;
+            setCloudProgressState((prev) => ({
+              ...prev,
+              status: 'missing_table',
+              syncing: false,
+              error: res.error || null,
+            }));
+            succeeded = false;
+          } else {
+            pendingCloudSyncRef.current = true;
+            queuedCloudFlushRef.current = false;
+            setCloudProgressState((prev) => ({
+              ...prev,
+              syncing: false,
+              error: res.error || 'Could not sync progress to cloud.',
+            }));
+            succeeded = false;
+          }
+        } while (queuedCloudFlushRef.current);
+
+        return succeeded;
+      };
+
+      const task = runFlush();
+      inFlightCloudFlushRef.current = task;
+      try {
+        return await task;
+      } finally {
+        if (inFlightCloudFlushRef.current === task) {
+          inFlightCloudFlushRef.current = null;
+        }
+      }
+    },
+    [hydrateAndSyncUserProgress]
+  );
+
+  const commitPersonalProgress = useCallback(
+    (
+      updater: (prev: PersonalProgressStore) => PersonalProgressStore,
+      options?: { immediateFlush?: boolean; skipDirtyMark?: boolean }
+    ) => {
+      const uid = currentUserIdRef.current;
+      const nowIso = new Date().toISOString();
+      const base = latestProgressRef.current.personal;
+      const computed = updater(base);
+      const next: PersonalProgressStore = { ...computed, updatedAt: nowIso };
+      latestProgressRef.current = { ...latestProgressRef.current, personal: next };
+      savePersonalProgress(next, isSupabaseConfigured ? uid : undefined);
+
+      if (isSupabaseConfigured && uid && !options?.skipDirtyMark) {
+        pendingCloudSyncRef.current = true;
+        markCloudProgressDirty(uid, nowIso);
+      }
+
+      setPersonalProgress(next);
+
+      if (isSupabaseConfigured && uid && options?.immediateFlush) {
+        void flushCloudProgressNow(uid);
+      }
+    },
+    [flushCloudProgressNow]
+  );
+
+  const commitSentenceProgress = useCallback(
+    (
+      updater: (prev: SentenceStructureProgressStore) => SentenceStructureProgressStore,
+      options?: { immediateFlush?: boolean }
+    ) => {
+      const uid = currentUserIdRef.current;
+      const nowIso = new Date().toISOString();
+      const base = latestProgressRef.current.sentence;
+      const next = updater(base);
+      latestProgressRef.current = { ...latestProgressRef.current, sentence: next };
+      saveSentenceProgress(next, isSupabaseConfigured ? uid : undefined);
+
+      if (isSupabaseConfigured && uid) {
+        pendingCloudSyncRef.current = true;
+        markCloudProgressDirty(uid, nowIso);
+      }
+
+      setSentenceProgress(next);
+
+      if (isSupabaseConfigured && uid && options?.immediateFlush) {
+        void flushCloudProgressNow(uid);
+      }
+    },
+    [flushCloudProgressNow]
+  );
+
+  const commitPracticeStudioProgress = useCallback(
+    (
+      updater: (prev: PracticeStudioProgressStore) => PracticeStudioProgressStore,
+      options?: { immediateFlush?: boolean }
+    ) => {
+      const uid = currentUserIdRef.current;
+      const nowIso = new Date().toISOString();
+      const base = latestProgressRef.current.studio;
+      const next = updater(base);
+      latestProgressRef.current = { ...latestProgressRef.current, studio: next };
+      savePracticeStudioProgress(next, isSupabaseConfigured ? uid : undefined);
+
+      if (isSupabaseConfigured && uid) {
+        pendingCloudSyncRef.current = true;
+        markCloudProgressDirty(uid, nowIso);
+      }
+
+      setPracticeStudioProgress(next);
+
+      if (isSupabaseConfigured && uid && options?.immediateFlush) {
+        void flushCloudProgressNow(uid);
+      }
+    },
+    [flushCloudProgressNow]
+  );
+
   const resetInMemoryProgressState = useCallback(() => {
     hydratedCloudUserIdRef.current = null;
+    lastSyncedServerUpdatedAtRef.current = null;
     pendingCloudSyncRef.current = false;
+    queuedCloudFlushRef.current = false;
     if (cloudSyncDebounceRef.current !== null) {
       window.clearTimeout(cloudSyncDebounceRef.current);
       cloudSyncDebounceRef.current = null;
     }
-    setPersonalProgress(createDefaultPersonalProgress());
-    setSentenceProgress(createEmptySentenceProgressStore());
-    setPracticeStudioProgress(createEmptyPracticeStudioProgress());
+    const defaultPersonal = createDefaultPersonalProgress();
+    const defaultSentence = createEmptySentenceProgressStore();
+    const defaultStudio = createEmptyPracticeStudioProgress();
+    latestProgressRef.current = {
+      personal: defaultPersonal,
+      sentence: defaultSentence,
+      studio: defaultStudio,
+    };
+    setPersonalProgress(defaultPersonal);
+    setSentenceProgress(defaultSentence);
+    setPracticeStudioProgress(defaultStudio);
+    setCloudProgressState({
+      status: 'idle',
+      syncing: false,
+      error: null,
+      lastSyncedAt: null,
+    });
   }, []);
 
   const forceExpireRegularSession = useCallback(async () => {
@@ -749,6 +1228,7 @@ export default function App() {
         clearSessionStartMetadata();
       });
       currentUserIdRef.current = null;
+      latestAccessTokenRef.current = null;
       sessionExpiresAtRef.current = null;
       resetInMemoryProgressState();
       setAdminAuth({
@@ -875,6 +1355,7 @@ export default function App() {
         if (!mounted || seq !== authSeqRef.current) return;
 
         const activeSession = sessData.session;
+        latestAccessTokenRef.current = activeSession?.access_token ?? null;
         activeProvider =
           typeof activeSession?.user?.app_metadata?.provider === 'string'
             ? activeSession.user.app_metadata.provider
@@ -930,6 +1411,7 @@ export default function App() {
         }
       } else {
         currentUserIdRef.current = null;
+        latestAccessTokenRef.current = null;
         sessionExpiresAtRef.current = null;
       }
 
@@ -1017,7 +1499,12 @@ export default function App() {
       }, 6500);
     }
 
-    const { data: subscription } = supabase.auth.onAuthStateChange((event) => {
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session?.user?.id && session.access_token) {
+        latestAccessTokenRef.current = session.access_token;
+      } else if (event === 'SIGNED_OUT') {
+        latestAccessTokenRef.current = null;
+      }
       if (mounted) {
         if (event === 'PASSWORD_RECOVERY') {
           setPasswordRecoverySession(true);
@@ -1101,102 +1588,54 @@ export default function App() {
       return;
     }
 
-    let cancelled = false;
+    currentUserIdRef.current = uid;
     hydratedCloudUserIdRef.current = null;
 
     const scopedVocab = loadPersonalProgress(uid);
     const scopedSentence = loadSentenceProgress(uid);
     const scopedStudio = loadPracticeStudioProgress(uid);
+    const syncMeta = loadCloudSyncMeta(uid);
+
+    latestProgressRef.current = {
+      personal: scopedVocab,
+      sentence: scopedSentence,
+      studio: scopedStudio,
+    };
+    lastSyncedServerUpdatedAtRef.current = syncMeta.lastSyncedServerUpdatedAt;
+    pendingCloudSyncRef.current = syncMeta.dirty;
 
     setPersonalProgress(scopedVocab);
     setSentenceProgress(scopedSentence);
     setPracticeStudioProgress(scopedStudio);
 
-    void fetchUserCloudProgress(uid).then(async (cloudRes) => {
-      if (cancelled || currentUserIdRef.current !== uid) return;
+    if (supabase) {
+      void supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          if (currentUserIdRef.current === uid) {
+            latestAccessTokenRef.current = data.session?.access_token ?? null;
+          }
+        })
+        .catch(() => undefined);
+    }
 
-      const currentLocalVocab = latestProgressRef.current.personal;
-      const currentLocalSentence = latestProgressRef.current.sentence;
-      const currentLocalStudio = latestProgressRef.current.studio;
+    void hydrateAndSyncUserProgress(uid);
+  }, [adminAuth.userId, hydrateAndSyncUserProgress, resetInMemoryProgressState]);
 
-      if (cloudRes.status === 'found') {
-        const mergedVocab = mergePersonalProgress(cloudRes.data.vocabProgress, currentLocalVocab);
-        const mergedSentence = mergeSentenceProgress(
-          cloudRes.data.sentenceProgress,
-          currentLocalSentence
-        );
-        const mergedStudio = mergePracticeStudioProgress(
-          cloudRes.data.practiceStudioProgress,
-          currentLocalStudio
-        );
-
-        savePersonalProgress(mergedVocab, uid);
-        saveSentenceProgress(mergedSentence, uid);
-        savePracticeStudioProgress(mergedStudio, uid);
-
-        setPersonalProgress(mergedVocab);
-        setSentenceProgress(mergedSentence);
-        setPracticeStudioProgress(mergedStudio);
-        hydratedCloudUserIdRef.current = uid;
-
-        // Only push back up if local had meaningful unsynced edits/items
-        const localHadData =
-          hasMeaningfulPersonalProgress(currentLocalVocab) ||
-          hasMeaningfulSentenceProgress(currentLocalSentence) ||
-          hasMeaningfulPracticeStudioProgress(currentLocalStudio);
-
-        if (localHadData) {
-          const pushRes = await upsertUserCloudProgress(uid, {
-            vocabProgress: mergedVocab,
-            sentenceProgress: mergedSentence,
-            practiceStudioProgress: mergedStudio,
-          });
-          pendingCloudSyncRef.current = !pushRes.ok && !pushRes.missingTable;
-        }
-      } else if (cloudRes.status === 'empty') {
-        hydratedCloudUserIdRef.current = uid;
-        const localHadData =
-          hasMeaningfulPersonalProgress(currentLocalVocab) ||
-          hasMeaningfulSentenceProgress(currentLocalSentence) ||
-          hasMeaningfulPracticeStudioProgress(currentLocalStudio);
-
-        if (localHadData) {
-          const pushRes = await upsertUserCloudProgress(uid, {
-            vocabProgress: currentLocalVocab,
-            sentenceProgress: currentLocalSentence,
-            practiceStudioProgress: currentLocalStudio,
-          });
-          pendingCloudSyncRef.current = !pushRes.ok && !pushRes.missingTable;
-        }
-      } else if (cloudRes.status === 'missing_table') {
-        hydratedCloudUserIdRef.current = uid;
-        pendingCloudSyncRef.current = false;
-      } else {
-        // Transient network error: keep local progress intact and do NOT overwrite cloud with empty state
-        hydratedCloudUserIdRef.current = uid;
-        pendingCloudSyncRef.current = true;
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [adminAuth.userId, resetInMemoryProgressState]);
-
-  // Debounced cloud sync whenever hydrated user progress changes + flush on pagehide/online
+  // Fast debounced cloud sync whenever hydrated user progress changes + keepalive flush on pagehide/online recovery
   useEffect(() => {
     if (!isSupabaseConfigured || !adminAuth.userId) return;
-    if (hydratedCloudUserIdRef.current !== adminAuth.userId) return;
+    const uid = adminAuth.userId;
+    if (hydratedCloudUserIdRef.current !== uid) return;
+    if (!pendingCloudSyncRef.current) return;
 
-    pendingCloudSyncRef.current = true;
     if (cloudSyncDebounceRef.current !== null) {
       window.clearTimeout(cloudSyncDebounceRef.current);
     }
-    const uid = adminAuth.userId;
     cloudSyncDebounceRef.current = window.setTimeout(() => {
       cloudSyncDebounceRef.current = null;
       void flushCloudProgressNow(uid);
-    }, 600);
+    }, 250);
 
     return () => {
       if (cloudSyncDebounceRef.current !== null) {
@@ -1218,16 +1657,18 @@ export default function App() {
 
     const handleVisibilityHide = () => {
       if (document.visibilityState === 'hidden' && pendingCloudSyncRef.current) {
-        void flushCloudProgressNow(uid);
+        void flushCloudProgressNow(uid, { keepalive: true });
       }
     };
     const handlePageHide = () => {
       if (pendingCloudSyncRef.current) {
-        void flushCloudProgressNow(uid);
+        void flushCloudProgressNow(uid, { keepalive: true });
       }
     };
     const handleOnline = () => {
-      if (pendingCloudSyncRef.current) {
+      if (hydratedCloudUserIdRef.current !== uid) {
+        void hydrateAndSyncUserProgress(uid);
+      } else if (pendingCloudSyncRef.current) {
         void flushCloudProgressNow(uid);
       }
     };
@@ -1240,7 +1681,7 @@ export default function App() {
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('online', handleOnline);
     };
-  }, [adminAuth.userId, flushCloudProgressNow]);
+  }, [adminAuth.userId, flushCloudProgressNow, hydrateAndSyncUserProgress]);
 
   // Resolve pending lesson route on initial load / browser refresh
   useEffect(() => {
@@ -1492,7 +1933,7 @@ export default function App() {
       const now = new Date().toISOString();
       if (isSupabaseConfigured) {
         if (targetLessonObj) {
-          setPersonalProgress((prev) => {
+          commitPersonalProgress((prev) => {
             const nextMap = { ...prev.lessonProgressByKey };
             for (const key of getLessonProgressKeys(targetLessonObj)) {
               const existing = nextMap[key] ?? { completed: false };
@@ -1520,6 +1961,7 @@ export default function App() {
       adminAuth.isAdmin,
       adminAuth.userId,
       checkRegularSessionLifetimeSync,
+      commitPersonalProgress,
       forceExpireRegularSession,
       localStore.lessons,
       sharedLessons,
@@ -1529,7 +1971,7 @@ export default function App() {
 
   const handleToggleTheme = useCallback(() => {
     if (isSupabaseConfigured) {
-      setPersonalProgress((prev) => ({
+      commitPersonalProgress((prev) => ({
         ...prev,
         settings: {
           ...prev.settings,
@@ -1545,15 +1987,18 @@ export default function App() {
         },
       }));
     }
-  }, []);
+  }, [commitPersonalProgress]);
 
   const handleUpdateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       if (isSupabaseConfigured) {
-        setPersonalProgress((prev) => ({
-          ...prev,
-          settings: { ...prev.settings, ...patch },
-        }));
+        commitPersonalProgress(
+          (prev) => ({
+            ...prev,
+            settings: { ...prev.settings, ...patch },
+          }),
+          { immediateFlush: true }
+        );
       } else {
         setLocalStore((prev) => ({
           ...prev,
@@ -1562,7 +2007,7 @@ export default function App() {
       }
       showToast('success', 'Settings updated.');
     },
-    [showToast]
+    [commitPersonalProgress, showToast]
   );
 
   const handleAdminLogin = useCallback(
@@ -1592,6 +2037,7 @@ export default function App() {
       showToast('info', 'Signed out from Admin session.');
     } finally {
       currentUserIdRef.current = null;
+      latestAccessTokenRef.current = null;
       sessionExpiresAtRef.current = null;
       resetInMemoryProgressState();
       setAdminAuth({
@@ -1689,6 +2135,7 @@ export default function App() {
   const handlePasswordUpdated = useCallback(async () => {
     await logoutCurrentUser().catch(() => undefined);
     currentUserIdRef.current = null;
+    latestAccessTokenRef.current = null;
     sessionExpiresAtRef.current = null;
     resetInMemoryProgressState();
     setPasswordRecoverySession(false);
@@ -1717,6 +2164,7 @@ export default function App() {
       showToast('info', 'Logged out successfully.');
     } finally {
       currentUserIdRef.current = null;
+      latestAccessTokenRef.current = null;
       sessionExpiresAtRef.current = null;
       resetInMemoryProgressState();
       setAdminAuth({
@@ -1835,31 +2283,38 @@ export default function App() {
     showToast('info', `Lesson ${deletedCode} deleted.`);
   }, [activeLessonId, adminAuth.isAdmin, lessonToDelete, refreshFromSupabase, showToast, syncLocationHash]);
 
-  // Personal learning handlers (always stay private on the visitor's browser)
-  const handleToggleLessonComplete = useCallback(
-    (lessonId: string) => {
+  // Personal learning handlers (always persisted synchronously + synced to Supabase immediately)
+  const handleSetLessonCompleted = useCallback(
+    (lessonId: string, completed: boolean) => {
       const target = effectiveLessons.find((l) => l.id === lessonId);
       if (!target) return;
-      const becomingCompleted = !target.completed;
       const now = new Date().toISOString();
 
       if (isSupabaseConfigured) {
-        setPersonalProgress((prev) => {
-          const nextMap = { ...prev.lessonProgressByKey };
-          for (const key of getLessonProgressKeys(target)) {
-            const existing = nextMap[key] ?? { completed: false };
-            nextMap[key] = {
-              ...existing,
-              completed: becomingCompleted,
-              completedAt: becomingCompleted ? now : undefined,
+        commitPersonalProgress(
+          (prev) => {
+            const nextMap = { ...prev.lessonProgressByKey };
+            for (const key of getLessonProgressKeys(target)) {
+              const existing = nextMap[key] ?? { completed: false };
+              nextMap[key] = {
+                ...existing,
+                completed,
+                completedAt: completed ? existing.completedAt || now : undefined,
+                completedUpdatedAt: now,
+                lastStudiedAt: now,
+              };
+            }
+            return {
+              ...prev,
+              lessonProgressByKey: nextMap,
+              activity:
+                completed && !target.completed
+                  ? recordActivityDay(prev.activity, 1)
+                  : prev.activity,
             };
-          }
-          return {
-            ...prev,
-            lessonProgressByKey: nextMap,
-            activity: becomingCompleted ? recordActivityDay(prev.activity, 1) : prev.activity,
-          };
-        });
+          },
+          { immediateFlush: true }
+        );
         return;
       }
 
@@ -1869,16 +2324,80 @@ export default function App() {
           l.id === lessonId
             ? {
                 ...l,
-                completed: becomingCompleted,
-                completedAt: becomingCompleted ? now : undefined,
+                completed,
+                completedAt: completed ? l.completedAt || now : undefined,
                 updatedAt: now,
               }
             : l
         ),
-        activity: becomingCompleted ? recordActivityDay(prev.activity, 1) : prev.activity,
+        activity:
+          completed && !target.completed ? recordActivityDay(prev.activity, 1) : prev.activity,
       }));
     },
-    [effectiveLessons]
+    [commitPersonalProgress, effectiveLessons]
+  );
+
+  const handleToggleLessonComplete = useCallback(
+    (lessonId: string) => {
+      const target = effectiveLessons.find((l) => l.id === lessonId);
+      if (!target) return;
+      handleSetLessonCompleted(lessonId, !target.completed);
+    },
+    [effectiveLessons, handleSetLessonCompleted]
+  );
+
+  const handleLessonWordProgressChange = useCallback(
+    (lessonId: string, wordIndex: number, viewedWordId?: string) => {
+      const target = effectiveLessons.find((l) => l.id === lessonId);
+      if (!target) return;
+      const now = new Date().toISOString();
+      const safeIdx = Math.max(0, Math.floor(wordIndex));
+
+      if (isSupabaseConfigured) {
+        commitPersonalProgress((prev) => {
+          const nextMap = { ...prev.lessonProgressByKey };
+          for (const key of getLessonProgressKeys(target)) {
+            const existing = nextMap[key] ?? { completed: false };
+            const prevViewed = Array.isArray(existing.viewedWordIds) ? existing.viewedWordIds : [];
+            const nextViewed =
+              viewedWordId && !prevViewed.includes(viewedWordId)
+                ? [...prevViewed, viewedWordId]
+                : prevViewed;
+            nextMap[key] = {
+              ...existing,
+              currentWordIndex: safeIdx,
+              currentWordUpdatedAt: now,
+              lastStudiedAt: now,
+              ...(nextViewed.length > 0 ? { viewedWordIds: nextViewed } : {}),
+            };
+          }
+          return {
+            ...prev,
+            lessonProgressByKey: nextMap,
+          };
+        });
+        return;
+      }
+
+      setLocalStore((prev) => ({
+        ...prev,
+        lessons: prev.lessons.map((l) => {
+          if (l.id !== lessonId) return l;
+          const prevViewed = Array.isArray(l.viewedWordIds) ? l.viewedWordIds : [];
+          const nextViewed =
+            viewedWordId && !prevViewed.includes(viewedWordId)
+              ? [...prevViewed, viewedWordId]
+              : prevViewed;
+          return {
+            ...l,
+            currentWordIndex: safeIdx,
+            viewedWordIds: nextViewed,
+            lastStudiedAt: now,
+          };
+        }),
+      }));
+    },
+    [commitPersonalProgress, effectiveLessons]
   );
 
   const handleToggleFavoriteWord = useCallback(
@@ -1889,21 +2408,24 @@ export default function App() {
       if (isSupabaseConfigured) {
         if (targetLesson && targetWord) {
           const nextFav = !targetWord.isFavorite;
-          setPersonalProgress((prev) => {
-            const nextMap = { ...prev.wordProgressByKey };
-            for (const key of getWordProgressKeys(targetLesson, targetWord)) {
-              const existing = nextMap[key] ?? {
-                isFavorite: false,
-                revisionStatus: targetWord.revisionStatus,
-                reviewCount: targetWord.reviewCount,
-                correctCount: targetWord.correctCount,
-                incorrectCount: targetWord.incorrectCount,
-                difficultCount: targetWord.difficultCount,
-              };
-              nextMap[key] = { ...existing, isFavorite: nextFav };
-            }
-            return { ...prev, wordProgressByKey: nextMap };
-          });
+          commitPersonalProgress(
+            (prev) => {
+              const nextMap = { ...prev.wordProgressByKey };
+              for (const key of getWordProgressKeys(targetLesson, targetWord)) {
+                const existing = nextMap[key] ?? {
+                  isFavorite: false,
+                  revisionStatus: targetWord.revisionStatus,
+                  reviewCount: targetWord.reviewCount,
+                  correctCount: targetWord.correctCount,
+                  incorrectCount: targetWord.incorrectCount,
+                  difficultCount: targetWord.difficultCount,
+                };
+                nextMap[key] = { ...existing, isFavorite: nextFav };
+              }
+              return { ...prev, wordProgressByKey: nextMap };
+            },
+            { immediateFlush: true }
+          );
         }
       } else {
         setLocalStore((prev) => ({
@@ -1931,7 +2453,7 @@ export default function App() {
           : null
       );
     },
-    [effectiveLessons]
+    [commitPersonalProgress, effectiveLessons]
   );
 
   const handleMarkWordOutcome = useCallback(
@@ -1942,7 +2464,7 @@ export default function App() {
         if (!targetLesson || !targetWord) return;
         const updatedWord = computeNextWordReviewState(targetWord, outcome);
 
-        setPersonalProgress((prev) => {
+        commitPersonalProgress((prev) => {
           const nextMap = { ...prev.wordProgressByKey };
           for (const key of getWordProgressKeys(targetLesson, updatedWord)) {
             nextMap[key] = {
@@ -1981,7 +2503,7 @@ export default function App() {
         activity: recordActivityDay(prev.activity, 1),
       }));
     },
-    [effectiveLessons]
+    [commitPersonalProgress, effectiveLessons]
   );
 
   const handleRecordQuizResult = useCallback(
@@ -1994,40 +2516,43 @@ export default function App() {
       );
 
       if (isSupabaseConfigured) {
-        setPersonalProgress((prev) => {
-          const nextMap = { ...prev.wordProgressByKey };
-          for (const l of effectiveLessons) {
-            for (const w of l.words) {
-              const correct = outcomeMap.get(`${l.id}_${w.id}`);
-              if (correct === undefined) continue;
-              const updatedWord = computeNextWordReviewState(
-                w,
-                correct ? 'known' : 'difficult'
-              );
-              for (const key of getWordProgressKeys(l, updatedWord)) {
-                nextMap[key] = {
-                  isFavorite: updatedWord.isFavorite,
-                  revisionStatus: updatedWord.revisionStatus,
-                  reviewCount: updatedWord.reviewCount,
-                  correctCount: updatedWord.correctCount,
-                  incorrectCount: updatedWord.incorrectCount,
-                  difficultCount: updatedWord.difficultCount,
-                  easeIntervalDays: updatedWord.easeIntervalDays,
-                  lastReviewedAt: updatedWord.lastReviewedAt,
-                  nextReviewAt: updatedWord.nextReviewAt,
-                };
+        commitPersonalProgress(
+          (prev) => {
+            const nextMap = { ...prev.wordProgressByKey };
+            for (const l of effectiveLessons) {
+              for (const w of l.words) {
+                const correct = outcomeMap.get(`${l.id}_${w.id}`);
+                if (correct === undefined) continue;
+                const updatedWord = computeNextWordReviewState(
+                  w,
+                  correct ? 'known' : 'difficult'
+                );
+                for (const key of getWordProgressKeys(l, updatedWord)) {
+                  nextMap[key] = {
+                    isFavorite: updatedWord.isFavorite,
+                    revisionStatus: updatedWord.revisionStatus,
+                    reviewCount: updatedWord.reviewCount,
+                    correctCount: updatedWord.correctCount,
+                    incorrectCount: updatedWord.incorrectCount,
+                    difficultCount: updatedWord.difficultCount,
+                    easeIntervalDays: updatedWord.easeIntervalDays,
+                    lastReviewedAt: updatedWord.lastReviewedAt,
+                    nextReviewAt: updatedWord.nextReviewAt,
+                  };
+                }
               }
             }
-          }
-          return {
-            ...prev,
-            wordProgressByKey: nextMap,
-            activity: {
-              ...recordActivityDay(prev.activity, 1),
-              quizHistory: [attempt, ...prev.activity.quizHistory].slice(0, 50),
-            },
-          };
-        });
+            return {
+              ...prev,
+              wordProgressByKey: nextMap,
+              activity: {
+                ...recordActivityDay(prev.activity, 1),
+                quizHistory: [attempt, ...prev.activity.quizHistory].slice(0, 50),
+              },
+            };
+          },
+          { immediateFlush: true }
+        );
         return;
       }
 
@@ -2047,19 +2572,22 @@ export default function App() {
         },
       }));
     },
-    [effectiveLessons]
+    [commitPersonalProgress, effectiveLessons]
   );
 
   const handleCompleteRevisionSession = useCallback(
     (record: RevisionSessionRecord) => {
       if (isSupabaseConfigured) {
-        setPersonalProgress((prev) => ({
-          ...prev,
-          activity: {
-            ...recordActivityDay(prev.activity, 1),
-            revisionHistory: [record, ...prev.activity.revisionHistory].slice(0, 50),
-          },
-        }));
+        commitPersonalProgress(
+          (prev) => ({
+            ...prev,
+            activity: {
+              ...recordActivityDay(prev.activity, 1),
+              revisionHistory: [record, ...prev.activity.revisionHistory].slice(0, 50),
+            },
+          }),
+          { immediateFlush: true }
+        );
       } else {
         setLocalStore((prev) => ({
           ...prev,
@@ -2071,7 +2599,7 @@ export default function App() {
       }
       showToast('success', 'Daily revision session saved.');
     },
-    [showToast]
+    [commitPersonalProgress, showToast]
   );
 
   const handleMarkStoryCompleted = useCallback(
@@ -2082,36 +2610,41 @@ export default function App() {
       const now = new Date().toISOString();
 
       if (isSupabaseConfigured) {
-        setPersonalProgress((prev) => {
-          const nextMap = { ...prev.lessonProgressByKey };
-          for (const key of getLessonProgressKeys(target)) {
-            const existing = nextMap[key] ?? { completed: false };
-            nextMap[key] = {
-              ...existing,
-              storyCompleted: nextCompleted,
-              storyCompletedAt: nextCompleted ? now : undefined,
+        commitPersonalProgress(
+          (prev) => {
+            const nextMap = { ...prev.lessonProgressByKey };
+            for (const key of getLessonProgressKeys(target)) {
+              const existing = nextMap[key] ?? { completed: false };
+              nextMap[key] = {
+                ...existing,
+                storyCompleted: nextCompleted,
+                storyCompletedAt: nextCompleted ? existing.storyCompletedAt || now : undefined,
+                storyCompletedUpdatedAt: now,
+                lastStudiedAt: now,
+              };
+            }
+            return {
+              ...prev,
+              lessonProgressByKey: nextMap,
+              activity: nextCompleted
+                ? {
+                    ...recordActivityDay(prev.activity, 1),
+                    readingHistory: [
+                      {
+                        id: `read_${Date.now()}`,
+                        date: now,
+                        lessonId: target.id,
+                        lessonCode: target.lessonCode,
+                        completed: true,
+                      },
+                      ...prev.activity.readingHistory,
+                    ].slice(0, 50),
+                  }
+                : prev.activity,
             };
-          }
-          return {
-            ...prev,
-            lessonProgressByKey: nextMap,
-            activity: nextCompleted
-              ? {
-                  ...recordActivityDay(prev.activity, 1),
-                  readingHistory: [
-                    {
-                      id: `read_${Date.now()}`,
-                      date: now,
-                      lessonId: target.id,
-                      lessonCode: target.lessonCode,
-                      completed: true,
-                    },
-                    ...prev.activity.readingHistory,
-                  ].slice(0, 50),
-                }
-              : prev.activity,
-          };
-        });
+          },
+          { immediateFlush: true }
+        );
         showToast('success', 'Reading progress updated.');
         return;
       }
@@ -2145,7 +2678,7 @@ export default function App() {
       }));
       showToast('success', 'Reading progress updated.');
     },
-    [effectiveLessons, showToast]
+    [commitPersonalProgress, effectiveLessons, showToast]
   );
 
   const handleImportBackup = useCallback(
@@ -2216,14 +2749,34 @@ export default function App() {
       const clearedStudio = createEmptyPracticeStudioProgress();
       saveSentenceProgress(clearedSentence, uid);
       savePracticeStudioProgress(clearedStudio, uid);
+      latestProgressRef.current = {
+        personal: clearedVocab,
+        sentence: clearedSentence,
+        studio: clearedStudio,
+      };
       setPersonalProgress(clearedVocab);
       setSentenceProgress(clearedSentence);
       setPracticeStudioProgress(clearedStudio);
       if (uid) {
+        pendingCloudSyncRef.current = true;
+        markCloudProgressDirty(uid);
         void upsertUserCloudProgress(uid, {
           vocabProgress: clearedVocab,
           sentenceProgress: clearedSentence,
           practiceStudioProgress: clearedStudio,
+        }).then((res) => {
+          if (currentUserIdRef.current !== uid) return;
+          if (res.ok) {
+            pendingCloudSyncRef.current = false;
+            lastSyncedServerUpdatedAtRef.current = res.updatedAt ?? new Date().toISOString();
+            markCloudProgressSynced(uid, lastSyncedServerUpdatedAtRef.current);
+            setCloudProgressState({
+              status: 'hydrated',
+              syncing: false,
+              error: null,
+              lastSyncedAt: new Date().toISOString(),
+            });
+          }
         });
       }
       setConfirmDeleteAllOpen(false);
@@ -2371,42 +2924,56 @@ export default function App() {
     [refreshFromSupabase, showToast]
   );
 
-  const handleSelectStructureForTracking = useCallback((structureId: string) => {
-    setSentenceProgress((prev) => ({
-      ...prev,
-      lastViewedStructureId: structureId,
-    }));
-  }, []);
+  const handleSelectStructureForTracking = useCallback(
+    (structureId: string) => {
+      commitSentenceProgress((prev) => ({
+        ...prev,
+        lastViewedStructureId: structureId,
+      }));
+    },
+    [commitSentenceProgress]
+  );
 
   const handleUpdateStructureStatus = useCallback(
     (structureId: string, status: StructureLearningStatus) => {
-      setSentenceProgress((prev) => updateStructureStatus(prev, structureId, status));
+      commitSentenceProgress(
+        (prev) => updateStructureStatus(prev, structureId, status),
+        { immediateFlush: true }
+      );
       if (status === 'completed') {
         showToast('success', 'Marked structure as completed.');
       }
     },
-    [showToast]
+    [commitSentenceProgress, showToast]
   );
 
-  const handleToggleStructureFavorite = useCallback((structureId: string) => {
-    setSentenceProgress((prev) => toggleStructureFavorite(prev, structureId));
-  }, []);
+  const handleToggleStructureFavorite = useCallback(
+    (structureId: string) => {
+      commitSentenceProgress((prev) => toggleStructureFavorite(prev, structureId));
+    },
+    [commitSentenceProgress]
+  );
 
   const handleRecordStructurePracticeAttempt = useCallback(
     (structureId: string, isCorrect: boolean) => {
-      setSentenceProgress((prev) => recordStructurePracticeAttempt(prev, structureId, isCorrect));
+      commitSentenceProgress((prev) =>
+        recordStructurePracticeAttempt(prev, structureId, isCorrect)
+      );
     },
-    []
+    [commitSentenceProgress]
   );
 
   const handleCompletePracticeSession = useCallback(
     (session: PracticeSessionRecord, attempts: PracticeQuestionAttempt[]) => {
-      setPracticeStudioProgress((prev) => recordPracticeSessionResult(prev, session, attempts));
+      commitPracticeStudioProgress(
+        (prev) => recordPracticeSessionResult(prev, session, attempts),
+        { immediateFlush: true }
+      );
 
       // Update sentence structure attempt accuracy for any structure exercises in the session
       const structAttempts = attempts.filter((a) => a.question.domain === 'sentence-structures');
       if (structAttempts.length > 0) {
-        setSentenceProgress((prev) => {
+        commitSentenceProgress((prev) => {
           let next = prev;
           for (const att of structAttempts) {
             next = recordStructurePracticeAttempt(
@@ -2432,34 +2999,37 @@ export default function App() {
 
       const activityDelta = Math.max(1, session.questionCount);
       if (isSupabaseConfigured) {
-        setPersonalProgress((prev) => {
-          const nextMap = { ...prev.wordProgressByKey };
-          for (const l of effectiveLessons) {
-            for (const w of l.words) {
-              const correct = vocabOutcomeByWordId.get(w.id);
-              if (correct === undefined) continue;
-              const updatedWord = computeNextWordReviewState(w, correct ? 'known' : 'difficult');
-              for (const key of getWordProgressKeys(l, updatedWord)) {
-                nextMap[key] = {
-                  isFavorite: updatedWord.isFavorite,
-                  revisionStatus: updatedWord.revisionStatus,
-                  reviewCount: updatedWord.reviewCount,
-                  correctCount: updatedWord.correctCount,
-                  incorrectCount: updatedWord.incorrectCount,
-                  difficultCount: updatedWord.difficultCount,
-                  easeIntervalDays: updatedWord.easeIntervalDays,
-                  lastReviewedAt: updatedWord.lastReviewedAt,
-                  nextReviewAt: updatedWord.nextReviewAt,
-                };
+        commitPersonalProgress(
+          (prev) => {
+            const nextMap = { ...prev.wordProgressByKey };
+            for (const l of effectiveLessons) {
+              for (const w of l.words) {
+                const correct = vocabOutcomeByWordId.get(w.id);
+                if (correct === undefined) continue;
+                const updatedWord = computeNextWordReviewState(w, correct ? 'known' : 'difficult');
+                for (const key of getWordProgressKeys(l, updatedWord)) {
+                  nextMap[key] = {
+                    isFavorite: updatedWord.isFavorite,
+                    revisionStatus: updatedWord.revisionStatus,
+                    reviewCount: updatedWord.reviewCount,
+                    correctCount: updatedWord.correctCount,
+                    incorrectCount: updatedWord.incorrectCount,
+                    difficultCount: updatedWord.difficultCount,
+                    easeIntervalDays: updatedWord.easeIntervalDays,
+                    lastReviewedAt: updatedWord.lastReviewedAt,
+                    nextReviewAt: updatedWord.nextReviewAt,
+                  };
+                }
               }
             }
-          }
-          return {
-            ...prev,
-            wordProgressByKey: nextMap,
-            activity: recordActivityDay(prev.activity, activityDelta),
-          };
-        });
+            return {
+              ...prev,
+              wordProgressByKey: nextMap,
+              activity: recordActivityDay(prev.activity, activityDelta),
+            };
+          },
+          { immediateFlush: true }
+        );
       } else {
         setLocalStore((prev) => ({
           ...prev,
@@ -2477,7 +3047,13 @@ export default function App() {
 
       showToast('success', `Practice session saved (${session.accuracy}% accuracy).`);
     },
-    [effectiveLessons, showToast]
+    [
+      commitPersonalProgress,
+      commitPracticeStudioProgress,
+      commitSentenceProgress,
+      effectiveLessons,
+      showToast,
+    ]
   );
 
   const handleVerifySentenceSetup = useCallback(async () => {
@@ -2922,13 +3498,62 @@ export default function App() {
                 type="button"
                 disabled={supabaseSyncing}
                 onClick={() => void refreshFromSupabase(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${supabaseSyncing ? 'animate-spin' : ''}`} />
                 <span>Retry Sync</span>
               </button>
             </div>
           )}
+
+          {/* Personal Progress Restoration / Sync Status Banner */}
+          {isSupabaseConfigured && adminAuth.userId && cloudProgressState.status === 'loading' && !hasMeaningfulPersonalProgress(personalProgress) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl bg-blue-50/90 dark:bg-blue-950/35 border border-blue-200/90 dark:border-blue-900/60 px-4 py-2.5 flex items-center gap-2.5 text-xs sm:text-sm text-blue-800 dark:text-blue-200"
+            >
+              <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+              <span>Restoring your saved learning progress from cloud...</span>
+            </div>
+          )}
+
+          {isSupabaseConfigured &&
+            adminAuth.userId &&
+            (cloudProgressState.status === 'error' || Boolean(cloudProgressState.error)) && (
+              <div
+                role="alert"
+                className="rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-800 dark:text-amber-200"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span className="leading-snug">
+                    {cloudProgressState.status === 'error'
+                      ? `Could not restore your saved cloud progress (${cloudProgressState.error}). Local data on this device is safe.`
+                      : `Progress saved on this device, pending cloud sync (${cloudProgressState.error}).`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={cloudProgressState.syncing}
+                  onClick={() => {
+                    if (adminAuth.userId) {
+                      if (cloudProgressState.status === 'error') {
+                        void hydrateAndSyncUserProgress(adminAuth.userId);
+                      } else {
+                        void flushCloudProgressNow(adminAuth.userId);
+                      }
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-[40px] rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${cloudProgressState.syncing ? 'animate-spin' : ''}`}
+                  />
+                  <span>{cloudProgressState.syncing ? 'Syncing...' : 'Retry Cloud Sync'}</span>
+                </button>
+              </div>
+            )}
 
           {isSupabaseConfigured && supabaseLoading && effectiveLessons.length === 0 ? (
             <div className="rounded-xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-12 text-center space-y-3">
@@ -2993,6 +3618,8 @@ export default function App() {
                   }}
                   onDeleteLesson={(lesson) => setLessonToDelete(lesson)}
                   onToggleComplete={handleToggleLessonComplete}
+                  onEnsureCompleted={(lessonId) => handleSetLessonCompleted(lessonId, true)}
+                  onWordProgressChange={handleLessonWordProgressChange}
                   onToggleFavoriteWord={handleToggleFavoriteWord}
                   onStartLessonRevision={() => navigate('revision')}
                   onCopy={handleCopy}
@@ -3168,10 +3795,13 @@ export default function App() {
                   initialFilterFavorites={revisionFilterFavorites}
                   onChangeDailyTarget={(target) => {
                     if (isSupabaseConfigured) {
-                      setPersonalProgress((prev) => ({
-                        ...prev,
-                        activity: { ...prev.activity, dailyRevisionTarget: target },
-                      }));
+                      commitPersonalProgress(
+                        (prev) => ({
+                          ...prev,
+                          activity: { ...prev.activity, dailyRevisionTarget: target },
+                        }),
+                        { immediateFlush: true }
+                      );
                     } else {
                       setLocalStore((prev) => ({
                         ...prev,
@@ -3231,6 +3861,18 @@ export default function App() {
                   userEmail={adminAuth.email}
                   emailVerified={Boolean(adminAuth.emailVerified)}
                   syncing={supabaseSyncing}
+                  cloudProgressStatus={cloudProgressState.status}
+                  cloudProgressSyncing={cloudProgressState.syncing}
+                  cloudProgressError={cloudProgressState.error}
+                  cloudLastSyncedAt={cloudProgressState.lastSyncedAt}
+                  onRetryCloudProgressSync={
+                    adminAuth.userId
+                      ? () =>
+                          cloudProgressState.status === 'error'
+                            ? hydrateAndSyncUserProgress(adminAuth.userId!)
+                            : flushCloudProgressNow(adminAuth.userId!)
+                      : undefined
+                  }
                   onVerifyDatabaseSetup={() => verifyDatabaseSetup(false)}
                   onRefreshSupabase={() => refreshFromSupabase(false)}
                   onOpenAdminLogin={() => setAdminLoginOpen(true)}

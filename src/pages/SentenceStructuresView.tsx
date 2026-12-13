@@ -219,10 +219,21 @@ export const SentenceStructuresView: React.FC<SentenceStructuresViewProps> = ({
 
   const scrollToStage = () => {
     if (typeof window === 'undefined') return;
-    if (stageTopRef.current) {
-      stageTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = reduced ? 'auto' : 'smooth';
+    const runScroll = () => {
+      if (stageTopRef.current && typeof stageTopRef.current.scrollIntoView === 'function') {
+        stageTopRef.current.scrollIntoView({ behavior, block: 'start' });
+      } else {
+        window.scrollTo({ top: 0, behavior });
+      }
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(runScroll);
     } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      runScroll();
     }
   };
 
@@ -720,7 +731,7 @@ export const SentenceStructuresView: React.FC<SentenceStructuresViewProps> = ({
               type="button"
               onClick={() => setDrawerOpen(true)}
               aria-label="Open categories and structure index"
-              className="lg:hidden inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] rounded-xl text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-700 text-slate-800 dark:text-slate-100 shadow-2xs"
+              className="lg:hidden inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-semibold bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-700 text-slate-800 dark:text-slate-100 shadow-2xs"
             >
               <ListFilter className="w-4 h-4 text-blue-700 dark:text-blue-400" />
               <span>Categories{hasActiveFilters ? ' · Filtered' : ''}</span>
@@ -840,7 +851,7 @@ export const SentenceStructuresView: React.FC<SentenceStructuresViewProps> = ({
       </header>
 
       {/* ACTIVE LEARNING STAGE */}
-      <div ref={stageTopRef}>
+      <div ref={stageTopRef} className="scroll-mt-16 lg:scroll-mt-6">
         {loading && sortedStructures.length === 0 ? (
           <div className="rounded-2xl bg-white dark:bg-[#111827] border border-stone-200/90 dark:border-slate-800 p-10 text-center text-sm text-slate-500">
             Loading Sentence Structures...

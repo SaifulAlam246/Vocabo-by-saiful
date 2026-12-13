@@ -9,6 +9,7 @@ import {
 import { DEFAULT_ACTIVITY, DEFAULT_SETTINGS, loadStore } from './storage';
 
 const PERSONAL_PROGRESS_KEY = 'vocabo_personal_progress_v1';
+const CLOUD_SYNC_META_KEY = 'vocabo_cloud_sync_meta_v1';
 const LEGACY_PROGRESS_OWNER_KEY = 'vocabo_legacy_progress_owner_v1';
 const SUPABASE_CACHE_KEY = 'vocabo_supabase_curriculum_cache_v1';
 const CURRICULUM_CACHE_VERSION = 2;
@@ -17,9 +18,14 @@ export const DEFAULT_CURRICULUM_CACHE_TTL_MS = 5 * 60 * 1000;
 export interface PersonalLessonProgress {
   completed: boolean;
   completedAt?: string;
+  completedUpdatedAt?: string;
   storyCompleted?: boolean;
   storyCompletedAt?: string;
+  storyCompletedUpdatedAt?: string;
   lastStudiedAt?: string;
+  currentWordIndex?: number;
+  currentWordUpdatedAt?: string;
+  viewedWordIds?: string[];
 }
 
 export interface PersonalWordProgress {
@@ -43,9 +49,93 @@ export interface PersonalProgressStore {
   updatedAt?: string;
 }
 
+export interface CloudSyncMeta {
+  dirty: boolean;
+  lastLocalMutationAt: string | null;
+  lastSyncedServerUpdatedAt: string | null;
+  lastSyncedAt: string | null;
+}
+
 export function getPersonalProgressStorageKey(userId?: string | null): string {
   const clean = typeof userId === 'string' ? userId.trim() : '';
   return clean ? `${PERSONAL_PROGRESS_KEY}::${clean}` : PERSONAL_PROGRESS_KEY;
+}
+
+function getCloudSyncMetaStorageKey(userId: string): string {
+  return `${CLOUD_SYNC_META_KEY}::${userId.trim()}`;
+}
+
+export function loadCloudSyncMeta(userId?: string | null): CloudSyncMeta {
+  const fallback: CloudSyncMeta = {
+    dirty: false,
+    lastLocalMutationAt: null,
+    lastSyncedServerUpdatedAt: null,
+    lastSyncedAt: null,
+  };
+  if (!userId || typeof localStorage === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(getCloudSyncMetaStorageKey(userId));
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<CloudSyncMeta>;
+    return {
+      dirty: Boolean(parsed.dirty),
+      lastLocalMutationAt:
+        typeof parsed.lastLocalMutationAt === 'string' ? parsed.lastLocalMutationAt : null,
+      lastSyncedServerUpdatedAt:
+        typeof parsed.lastSyncedServerUpdatedAt === 'string'
+          ? parsed.lastSyncedServerUpdatedAt
+          : null,
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveCloudSyncMeta(userId: string, meta: CloudSyncMeta): void {
+  if (!userId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(getCloudSyncMetaStorageKey(userId), JSON.stringify(meta));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export function markCloudProgressDirty(
+  userId?: string | null,
+  mutationAt: string = new Date().toISOString()
+): void {
+  if (!userId) return;
+  const prev = loadCloudSyncMeta(userId);
+  saveCloudSyncMeta(userId, {
+    ...prev,
+    dirty: true,
+    lastLocalMutationAt: mutationAt,
+  });
+}
+
+export function markCloudProgressSynced(
+  userId?: string | null,
+  serverUpdatedAt?: string | null
+): void {
+  if (!userId) return;
+  const prev = loadCloudSyncMeta(userId);
+  const nowIso = new Date().toISOString();
+  saveCloudSyncMeta(userId, {
+    dirty: false,
+    lastLocalMutationAt: prev.lastLocalMutationAt,
+    lastSyncedServerUpdatedAt: serverUpdatedAt ?? prev.lastSyncedServerUpdatedAt ?? nowIso,
+    lastSyncedAt: nowIso,
+  });
+}
+
+export function clearCloudSyncMeta(userId?: string | null): void {
+  if (!userId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(getCloudSyncMetaStorageKey(userId));
+  } catch {
+    // Ignore storage access errors
+  }
 }
 
 export function getLessonProgressKeys(lesson: Pick<Lesson, 'id' | 'lessonCode'>): string[] {
@@ -82,13 +172,61 @@ export function createDefaultPersonalProgress(): PersonalProgressStore {
   };
 }
 
+function normalizeLessonProgressEntry(
+  raw: Partial<PersonalLessonProgress> | undefined
+): PersonalLessonProgress {
+  const safeWordIndex =
+    typeof raw?.currentWordIndex === 'number' &&
+    Number.isFinite(raw.currentWordIndex) &&
+    raw.currentWordIndex >= 0
+      ? Math.floor(raw.currentWordIndex)
+      : undefined;
+
+  const viewedWordIds = Array.isArray(raw?.viewedWordIds)
+    ? Array.from(
+        new Set(
+          raw.viewedWordIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        )
+      )
+    : undefined;
+
+  return {
+    completed: Boolean(raw?.completed),
+    ...(typeof raw?.completedAt === 'string' ? { completedAt: raw.completedAt } : {}),
+    ...(typeof raw?.completedUpdatedAt === 'string'
+      ? { completedUpdatedAt: raw.completedUpdatedAt }
+      : {}),
+    ...(raw?.storyCompleted !== undefined ? { storyCompleted: Boolean(raw.storyCompleted) } : {}),
+    ...(typeof raw?.storyCompletedAt === 'string'
+      ? { storyCompletedAt: raw.storyCompletedAt }
+      : {}),
+    ...(typeof raw?.storyCompletedUpdatedAt === 'string'
+      ? { storyCompletedUpdatedAt: raw.storyCompletedUpdatedAt }
+      : {}),
+    ...(typeof raw?.lastStudiedAt === 'string' ? { lastStudiedAt: raw.lastStudiedAt } : {}),
+    ...(safeWordIndex !== undefined ? { currentWordIndex: safeWordIndex } : {}),
+    ...(typeof raw?.currentWordUpdatedAt === 'string'
+      ? { currentWordUpdatedAt: raw.currentWordUpdatedAt }
+      : {}),
+    ...(viewedWordIds && viewedWordIds.length > 0 ? { viewedWordIds } : {}),
+  };
+}
+
 function normalizePersonalProgress(parsed: Partial<PersonalProgressStore>): PersonalProgressStore {
+  const rawLessons =
+    parsed.lessonProgressByKey && typeof parsed.lessonProgressByKey === 'object'
+      ? parsed.lessonProgressByKey
+      : {};
+  const lessonProgressByKey: Record<string, PersonalLessonProgress> = {};
+  for (const [key, val] of Object.entries(rawLessons)) {
+    if (key && val && typeof val === 'object') {
+      lessonProgressByKey[key] = normalizeLessonProgressEntry(val);
+    }
+  }
+
   return {
     seededFromLegacy: Boolean(parsed.seededFromLegacy ?? true),
-    lessonProgressByKey:
-      parsed.lessonProgressByKey && typeof parsed.lessonProgressByKey === 'object'
-        ? parsed.lessonProgressByKey
-        : {},
+    lessonProgressByKey,
     wordProgressByKey:
       parsed.wordProgressByKey && typeof parsed.wordProgressByKey === 'object'
         ? parsed.wordProgressByKey
@@ -127,8 +265,21 @@ function normalizePersonalProgress(parsed: Partial<PersonalProgressStore>): Pers
   };
 }
 
+function hasLessonEntryProgress(lp: PersonalLessonProgress): boolean {
+  return Boolean(
+    lp.completed ||
+      lp.storyCompleted ||
+      lp.completedAt ||
+      lp.storyCompletedAt ||
+      lp.completedUpdatedAt ||
+      lp.storyCompletedUpdatedAt ||
+      (typeof lp.currentWordIndex === 'number' && lp.currentWordIndex > 0) ||
+      (Array.isArray(lp.viewedWordIds) && lp.viewedWordIds.length > 0)
+  );
+}
+
 export function hasMeaningfulPersonalProgress(store: PersonalProgressStore): boolean {
-  if (Object.keys(store.lessonProgressByKey).length > 0) return true;
+  if (Object.values(store.lessonProgressByKey).some(hasLessonEntryProgress)) return true;
   if (Object.keys(store.wordProgressByKey).length > 0) return true;
   if (store.activity.activeDates.length > 0) return true;
   if (store.activity.quizHistory.length > 0) return true;
@@ -139,6 +290,10 @@ export function hasMeaningfulPersonalProgress(store: PersonalProgressStore): boo
   if (store.settings.lessonsPerPart !== DEFAULT_SETTINGS.lessonsPerPart) return true;
   if (store.settings.wordsPerLesson !== DEFAULT_SETTINGS.wordsPerLesson) return true;
   return false;
+}
+
+function hasAnyLessonEntries(store: PersonalProgressStore): boolean {
+  return Object.keys(store.lessonProgressByKey).length > 0 || hasMeaningfulPersonalProgress(store);
 }
 
 function createEmptyPersonalProgress(): PersonalProgressStore {
@@ -244,10 +399,69 @@ export function savePersonalProgress(
   }
 }
 
+function parseIsoMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function pickNewerIso(a?: string, b?: string): string | undefined {
   if (!a) return b;
   if (!b) return a;
-  return Date.parse(a) >= Date.parse(b) ? a : b;
+  return parseIsoMs(a) >= parseIsoMs(b) ? a : b;
+}
+
+function resolveTimestampedBoolean(
+  cloudVal: boolean | undefined,
+  cloudUpdatedAt: string | undefined,
+  cloudAt: string | undefined,
+  localVal: boolean | undefined,
+  localUpdatedAt: string | undefined,
+  localAt: string | undefined
+): { value: boolean; updatedAt?: string; at?: string } {
+  const cBool = Boolean(cloudVal);
+  const lBool = Boolean(localVal);
+
+  if (cBool && lBool) {
+    return {
+      value: true,
+      updatedAt: pickNewerIso(cloudUpdatedAt, localUpdatedAt),
+      at: pickNewerIso(cloudAt, localAt) || cloudAt || localAt,
+    };
+  }
+
+  if (!cBool && !lBool) {
+    return {
+      value: false,
+      updatedAt: pickNewerIso(cloudUpdatedAt, localUpdatedAt),
+      at: undefined,
+    };
+  }
+
+  // One side is true and the other is false.
+  // Never let an implicit/un-timestamped `false` erase a `true` completion.
+  if (cBool && !lBool) {
+    if (!localUpdatedAt) {
+      return { value: true, updatedAt: cloudUpdatedAt, at: cloudAt };
+    }
+    const localOffMs = parseIsoMs(localUpdatedAt);
+    const cloudTrueMs = Math.max(parseIsoMs(cloudUpdatedAt), parseIsoMs(cloudAt));
+    if (cloudTrueMs === 0 || localOffMs > cloudTrueMs) {
+      return { value: false, updatedAt: localUpdatedAt, at: undefined };
+    }
+    return { value: true, updatedAt: cloudUpdatedAt, at: cloudAt };
+  }
+
+  // lBool && !cBool
+  if (!cloudUpdatedAt) {
+    return { value: true, updatedAt: localUpdatedAt, at: localAt };
+  }
+  const cloudOffMs = parseIsoMs(cloudUpdatedAt);
+  const localTrueMs = Math.max(parseIsoMs(localUpdatedAt), parseIsoMs(localAt));
+  if (localTrueMs === 0 || cloudOffMs > localTrueMs) {
+    return { value: false, updatedAt: cloudUpdatedAt, at: undefined };
+  }
+  return { value: true, updatedAt: localUpdatedAt, at: localAt };
 }
 
 function deduplicateHistoryById<T extends { id: string; date: string }>(
@@ -269,7 +483,7 @@ function deduplicateHistoryById<T extends { id: string; date: string }>(
 
 /**
  * Non-destructively merges cloud progress with local progress.
- * Guarantees an empty local cache can NEVER overwrite existing cloud data.
+ * Guarantees an empty or stale local cache can NEVER overwrite newer cloud data.
  */
 export function mergePersonalProgress(
   cloudRaw: Partial<PersonalProgressStore> | null | undefined,
@@ -278,8 +492,8 @@ export function mergePersonalProgress(
   const cloud = cloudRaw ? normalizePersonalProgress(cloudRaw) : createDefaultPersonalProgress();
   const local = normalizePersonalProgress(localRaw);
 
-  const cloudHasProgress = hasMeaningfulPersonalProgress(cloud);
-  const localHasProgress = hasMeaningfulPersonalProgress(local);
+  const cloudHasProgress = hasAnyLessonEntries(cloud);
+  const localHasProgress = hasAnyLessonEntries(local);
 
   if (!cloudHasProgress) return local;
   if (!localHasProgress) return cloud;
@@ -292,12 +506,66 @@ export function mergePersonalProgress(
     if (!lp) {
       lessonProgressByKey[k] = cp;
     } else {
+      const resolvedCompleted = resolveTimestampedBoolean(
+        cp.completed,
+        cp.completedUpdatedAt,
+        cp.completedAt,
+        lp.completed,
+        lp.completedUpdatedAt,
+        lp.completedAt
+      );
+      const resolvedStoryCompleted = resolveTimestampedBoolean(
+        cp.storyCompleted,
+        cp.storyCompletedUpdatedAt,
+        cp.storyCompletedAt,
+        lp.storyCompleted,
+        lp.storyCompletedUpdatedAt,
+        lp.storyCompletedAt
+      );
+
+      const cloudPosMs = parseIsoMs(cp.currentWordUpdatedAt);
+      const localPosMs = parseIsoMs(lp.currentWordUpdatedAt);
+      let currentWordIndex: number | undefined;
+      let currentWordUpdatedAt: string | undefined;
+
+      if (cloudPosMs > localPosMs) {
+        currentWordIndex = cp.currentWordIndex;
+        currentWordUpdatedAt = cp.currentWordUpdatedAt;
+      } else if (localPosMs > cloudPosMs) {
+        currentWordIndex = lp.currentWordIndex;
+        currentWordUpdatedAt = lp.currentWordUpdatedAt;
+      } else {
+        const cIdx = typeof cp.currentWordIndex === 'number' ? cp.currentWordIndex : undefined;
+        const lIdx = typeof lp.currentWordIndex === 'number' ? lp.currentWordIndex : undefined;
+        if (cIdx !== undefined && lIdx !== undefined) {
+          currentWordIndex = Math.max(cIdx, lIdx);
+        } else {
+          currentWordIndex = cIdx ?? lIdx;
+        }
+        currentWordUpdatedAt = pickNewerIso(cp.currentWordUpdatedAt, lp.currentWordUpdatedAt);
+      }
+
+      const viewedSet = new Set<string>([
+        ...(Array.isArray(lp.viewedWordIds) ? lp.viewedWordIds : []),
+        ...(Array.isArray(cp.viewedWordIds) ? cp.viewedWordIds : []),
+      ]);
+      const viewedWordIds = viewedSet.size > 0 ? Array.from(viewedSet) : undefined;
+
       lessonProgressByKey[k] = {
-        completed: Boolean(cp.completed || lp.completed),
-        completedAt: cp.completedAt || lp.completedAt,
-        storyCompleted: Boolean(cp.storyCompleted || lp.storyCompleted),
-        storyCompletedAt: cp.storyCompletedAt || lp.storyCompletedAt,
+        completed: resolvedCompleted.value,
+        ...(resolvedCompleted.at ? { completedAt: resolvedCompleted.at } : {}),
+        ...(resolvedCompleted.updatedAt ? { completedUpdatedAt: resolvedCompleted.updatedAt } : {}),
+        ...(cp.storyCompleted !== undefined || lp.storyCompleted !== undefined
+          ? { storyCompleted: resolvedStoryCompleted.value }
+          : {}),
+        ...(resolvedStoryCompleted.at ? { storyCompletedAt: resolvedStoryCompleted.at } : {}),
+        ...(resolvedStoryCompleted.updatedAt
+          ? { storyCompletedUpdatedAt: resolvedStoryCompleted.updatedAt }
+          : {}),
         lastStudiedAt: pickNewerIso(cp.lastStudiedAt, lp.lastStudiedAt),
+        ...(currentWordIndex !== undefined ? { currentWordIndex } : {}),
+        ...(currentWordUpdatedAt ? { currentWordUpdatedAt } : {}),
+        ...(viewedWordIds ? { viewedWordIds } : {}),
       };
     }
   }
@@ -311,7 +579,7 @@ export function mergePersonalProgress(
       wordProgressByKey[k] = cw;
     } else {
       const cloudNewer =
-        (Date.parse(cw.lastReviewedAt || '') || 0) >= (Date.parse(lw.lastReviewedAt || '') || 0) &&
+        parseIsoMs(cw.lastReviewedAt) >= parseIsoMs(lw.lastReviewedAt) &&
         cw.reviewCount >= lw.reviewCount;
       const primary = cloudNewer ? cw : lw;
       wordProgressByKey[k] = {
@@ -349,9 +617,11 @@ export function mergePersonalProgress(
     lessonProgressByKey,
     wordProgressByKey,
     settings:
-      cloudNonDefaultSettings || Object.keys(cloud.wordProgressByKey).length > 0
-        ? cloud.settings
-        : local.settings,
+      parseIsoMs(local.updatedAt) > parseIsoMs(cloud.updatedAt) && !cloudNonDefaultSettings
+        ? local.settings
+        : cloudNonDefaultSettings || Object.keys(cloud.wordProgressByKey).length > 0
+          ? cloud.settings
+          : local.settings,
     activity: {
       activeDates,
       dailyActivityCounts,
@@ -417,6 +687,8 @@ export function applyPersonalProgressToLessons(
       storyCompleted: lp.storyCompleted,
       storyCompletedAt: lp.storyCompletedAt,
       lastStudiedAt: lp.lastStudiedAt,
+      currentWordIndex: lp.currentWordIndex,
+      viewedWordIds: lp.viewedWordIds,
       words: mergedWords,
     };
   });
@@ -425,6 +697,7 @@ export function applyPersonalProgressToLessons(
 export function clearPersonalProgress(userId?: string | null): PersonalProgressStore {
   const cleared = createDefaultPersonalProgress();
   savePersonalProgress(cleared, userId);
+  clearCloudSyncMeta(userId);
   return cleared;
 }
 

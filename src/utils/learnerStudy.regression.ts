@@ -292,9 +292,15 @@ function testSingleWordRenderingAndReadingModeSeparation() {
     );
   }
 
-  // 3. Pronunciation buttons and navigation controls exist
+  // 3. Compact pronunciation buttons, scroll target offset, and navigation controls exist; redundant Audio Check is removed
   assert.match(lessonHtml, /British Pronunciation/);
   assert.match(lessonHtml, /American Pronunciation/);
+  assert.match(lessonHtml, /🇬🇧 British/);
+  assert.match(lessonHtml, /🇺🇸 American/);
+  assert.match(lessonHtml, /scroll-mt-16/);
+  assert.equal(lessonHtml.includes('Audio Check'), false);
+  assert.equal(lessonHtml.includes('Test British'), false);
+  assert.equal(lessonHtml.includes('Test American'), false);
   assert.match(lessonHtml, /Previous/);
   assert.match(lessonHtml, /Next/);
   assert.match(lessonHtml, /Reading Mode/);
@@ -304,7 +310,36 @@ function testSingleWordRenderingAndReadingModeSeparation() {
   assert.equal(lessonHtml.includes('Story Word Review'), false);
   assert.equal(lessonHtml.includes('বাংলা সারাংশ'), false);
 
-  // 5. ReadingModeView renders Story, Bangla Summary, and Story Word Review
+  // 5. Restores saved currentWordIndex directly on lesson open (e.g., resuming on Word 4)
+  const resumedLesson: Lesson = {
+    ...lesson,
+    currentWordIndex: 3,
+    viewedWordIds: ['word_1', 'word_2', 'word_3', 'word_4'],
+  };
+  const resumedHtml = renderToStaticMarkup(
+    React.createElement(LessonDetailView, {
+      lesson: resumedLesson,
+      prevLesson: null,
+      nextLesson: null,
+      canManageContent: false,
+      onBack: () => {},
+      onOpenLesson: () => {},
+      onOpenReadingMode: () => {},
+      onEditLesson: () => {},
+      onDeleteLesson: () => {},
+      onToggleComplete: () => {},
+      onEnsureCompleted: () => {},
+      onWordProgressChange: () => {},
+      onToggleFavoriteWord: () => {},
+      onStartLessonRevision: () => {},
+      onCopy: () => {},
+    })
+  );
+  assert.match(resumedHtml, /Word 4 of 10/);
+  assert.match(resumedHtml, />agent</);
+  assert.equal(resumedHtml.includes('>aged<'), false);
+
+  // 6. ReadingModeView renders Story, Bangla Summary, and Story Word Review
   const readingHtml = renderToStaticMarkup(
     React.createElement(ReadingModeView, {
       lessons: [lesson],

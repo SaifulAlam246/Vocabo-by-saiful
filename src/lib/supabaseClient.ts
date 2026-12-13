@@ -159,6 +159,7 @@ const supabaseAnonKey = cleanEnvValue(
 
 let client: SupabaseClient | null = null;
 let configError: string | null = null;
+let resolvedOrigin: string | null = null;
 
 if (supabaseUrl && supabaseAnonKey) {
   if (!isValidSupabaseHttpUrl(supabaseUrl)) {
@@ -166,8 +167,8 @@ if (supabaseUrl && supabaseAnonKey) {
       'VITE_SUPABASE_URL is set, but it is not a valid http(s) URL (for example: https://your-project-ref.supabase.co).';
   } else {
     try {
-      const normalizedOrigin = new URL(supabaseUrl).origin;
-      client = createClient(normalizedOrigin, supabaseAnonKey, {
+      resolvedOrigin = new URL(supabaseUrl).origin;
+      client = createClient(resolvedOrigin, supabaseAnonKey, {
         auth: {
           persistSession: true,
           autoRefreshToken: true,
@@ -177,6 +178,7 @@ if (supabaseUrl && supabaseAnonKey) {
       });
     } catch (err) {
       client = null;
+      resolvedOrigin = null;
       configError =
         err instanceof Error
           ? `Unable to initialize Supabase client: ${err.message}`
@@ -187,6 +189,11 @@ if (supabaseUrl && supabaseAnonKey) {
   configError = 'VITE_SUPABASE_URL is set, but VITE_SUPABASE_ANON_KEY is missing.';
 } else if (!supabaseUrl && supabaseAnonKey) {
   configError = 'VITE_SUPABASE_ANON_KEY is set, but VITE_SUPABASE_URL is missing.';
+}
+
+export function getSupabaseRestConfig(): { origin: string; anonKey: string } | null {
+  if (!client || !resolvedOrigin || !supabaseAnonKey) return null;
+  return { origin: resolvedOrigin, anonKey: supabaseAnonKey };
 }
 
 export const supabase: SupabaseClient | null = client;

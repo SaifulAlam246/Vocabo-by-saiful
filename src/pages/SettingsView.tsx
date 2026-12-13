@@ -32,6 +32,11 @@ interface SettingsViewProps {
   userEmail?: string | null;
   emailVerified?: boolean;
   syncing: boolean;
+  cloudProgressStatus?: 'idle' | 'loading' | 'hydrated' | 'error' | 'missing_table';
+  cloudProgressSyncing?: boolean;
+  cloudProgressError?: string | null;
+  cloudLastSyncedAt?: string | null;
+  onRetryCloudProgressSync?: () => Promise<unknown>;
   onVerifyDatabaseSetup: () => Promise<SupabaseSetupStatus | null>;
   onRefreshSupabase: () => Promise<void>;
   onOpenAdminLogin: () => void;
@@ -57,6 +62,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   userEmail = null,
   emailVerified = false,
   syncing,
+  cloudProgressStatus = 'idle',
+  cloudProgressSyncing = false,
+  cloudProgressError = null,
+  cloudLastSyncedAt = null,
+  onRetryCloudProgressSync,
   onVerifyDatabaseSetup,
   onRefreshSupabase,
   onOpenAdminLogin,
@@ -141,13 +151,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
+          {isAuthenticated && (
+            <div className="rounded-lg bg-[#F7F7F4] dark:bg-[#0B1120] border border-stone-200/80 dark:border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="text-slate-600 dark:text-slate-300">
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  Cloud Progress Sync:{' '}
+                </span>
+                {cloudProgressSyncing || cloudProgressStatus === 'loading' ? (
+                  <span className="text-blue-700 dark:text-blue-400">Syncing with Supabase…</span>
+                ) : cloudProgressStatus === 'error' || cloudProgressError ? (
+                  <span className="text-amber-700 dark:text-amber-300">
+                    Pending sync ({cloudProgressError || 'offline'})
+                  </span>
+                ) : cloudLastSyncedAt ? (
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    Synced ({new Date(cloudLastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
+                  </span>
+                ) : (
+                  <span>Ready</span>
+                )}
+              </div>
+              {onRetryCloudProgressSync && (
+                <button
+                  type="button"
+                  disabled={cloudProgressSyncing}
+                  onClick={() => void onRetryCloudProgressSync()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[34px] rounded-lg font-semibold bg-white dark:bg-[#111827] border border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudProgressSyncing ? 'animate-spin' : ''}`} />
+                  <span>Sync Progress Now</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap gap-2.5">
             {isAuthenticated ? (
               onSignOutUser && (
                 <button
                   type="button"
                   onClick={onSignOutUser}
-                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-semibold border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Log Out</span>
@@ -159,7 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={onNavigateLogin}
-                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
                   >
                     <LogIn className="w-4 h-4" />
                     <span>Sign In</span>
@@ -169,7 +213,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={onNavigateRegister}
-                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] sm:min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2 min-h-[44px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
                   >
                     <UserPlus className="w-4 h-4" />
                     <span>Create Account</span>
@@ -395,7 +439,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={handleExport}
-            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold bg-blue-700 text-white hover:bg-blue-800 transition-colors"
           >
             <Download className="w-4 h-4" />
             <span>Export All Data (JSON)</span>
@@ -406,7 +450,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <Upload className="w-4 h-4" />
                 <span>Import Backup JSON</span>
@@ -423,7 +467,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={onRestoreSample}
-                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>Load Sample Lesson 1.1</span>
@@ -489,7 +533,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <button
           type="button"
           onClick={onRequestDeleteAll}
-          className="mt-4 inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] rounded-lg text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700 transition-colors"
+          className="mt-4 inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700 transition-colors"
         >
           <Trash2 className="w-4 h-4" />
           <span>

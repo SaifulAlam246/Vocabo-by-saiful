@@ -348,7 +348,7 @@ export const DailyRevisionView: React.FC<DailyRevisionViewProps> = ({
           <button
             type="button"
             onClick={() => setSessionActive(false)}
-            className="px-4 py-2 rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 hover:bg-[#F7F7F4] dark:hover:bg-slate-800"
+            className="px-4 py-2.5 min-h-[44px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 hover:bg-[#F7F7F4] dark:hover:bg-slate-800"
           >
             Back
           </button>
@@ -423,7 +423,7 @@ export const DailyRevisionView: React.FC<DailyRevisionViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAnswer((s) => !s)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg text-sm font-medium border border-stone-200/90 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#F7F7F4] dark:hover:bg-slate-800 transition-colors"
                 >
                   {showAnswer ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   <span>{showAnswer ? 'Hide Answer' : 'Show Answer'}</span>

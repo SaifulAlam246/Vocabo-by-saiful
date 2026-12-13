@@ -273,7 +273,7 @@ export const VocabularyLibraryView: React.FC<VocabularyLibraryViewProps> = ({
               setLetterFilter('all');
               setPage(1);
             }}
-            className={`px-3 py-1.5 min-h-[40px] sm:min-h-[28px] rounded-md text-xs font-medium shrink-0 transition-colors ${
+            className={`px-3.5 py-1.5 min-h-[44px] sm:min-h-[28px] rounded-md text-xs font-medium shrink-0 transition-colors ${
               letterFilter === 'all'
                 ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                 : 'text-slate-500 hover:bg-stone-100 dark:text-slate-400 dark:hover:bg-slate-800'
@@ -289,7 +289,7 @@ export const VocabularyLibraryView: React.FC<VocabularyLibraryViewProps> = ({
                 setLetterFilter(letter);
                 setPage(1);
               }}
-              className={`min-w-[36px] min-h-[40px] sm:min-w-[28px] sm:min-h-[28px] sm:w-7 sm:h-7 rounded-md text-xs font-mono-num font-medium shrink-0 transition-colors ${
+              className={`min-w-[40px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] sm:w-7 sm:h-7 rounded-md text-xs font-mono-num font-medium shrink-0 transition-colors ${
                 letterFilter === letter
                   ? 'bg-blue-700 text-white'
                   : 'text-slate-500 hover:bg-stone-100 dark:text-slate-400 dark:hover:bg-slate-800'

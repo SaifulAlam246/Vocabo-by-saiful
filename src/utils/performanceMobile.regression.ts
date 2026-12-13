@@ -255,6 +255,30 @@ function testStaticArchitectureAndMobileGuards() {
   assert.match(sidebarSrc, /fixed bottom-0/, 'Sidebar must provide fixed mobile bottom navigation');
   assert.match(sidebarSrc, /min-h-\[44px\]/, 'Sidebar must enforce 44px mobile touch targets');
 
+  const vocabCardSrc = fs.readFileSync(path.join(root, 'src/components/VocabularyCard.tsx'), 'utf8');
+  assert.match(vocabCardSrc, /grid-cols-2 sm:inline-flex/, 'VocabularyCard must use compact 2-col audio layout on mobile');
+  assert.match(vocabCardSrc, /min-w-\[44px\] min-h-\[44px\]/, 'VocabularyCard icon actions must meet 44px touch target');
+
+  const wordModalSrc = fs.readFileSync(path.join(root, 'src/components/WordDetailModal.tsx'), 'utf8');
+  assert.equal(wordModalSrc.includes('min-h-[30px]'), false, 'WordDetailModal must not have undersized 30px mobile targets');
+  assert.match(wordModalSrc, /min-h-\[44px\]/, 'WordDetailModal must enforce 44px mobile touch targets');
+
+  const lessonDetailSrc = fs.readFileSync(path.join(root, 'src/pages/LessonDetailView.tsx'), 'utf8');
+  assert.equal(lessonDetailSrc.includes('Audio Check'), false, 'LessonDetailView must not render redundant Audio Check section');
+  assert.match(lessonDetailSrc, /scroll-mt-16 lg:scroll-mt-6/, 'LessonDetailView study card must offset sticky mobile header');
+  assert.match(lessonDetailSrc, /prefers-reduced-motion: reduce/, 'LessonDetailView must respect reduced-motion scroll preference');
+  assert.match(lessonDetailSrc, /scrollIntoView\(\{ behavior, block: 'start' \}\)/, 'LessonDetailView must scroll card to top on navigation');
+
+  const quizSrc = fs.readFileSync(path.join(root, 'src/pages/QuizView.tsx'), 'utf8');
+  assert.match(quizSrc, /scroll-mt-16 lg:scroll-mt-6/, 'QuizView must offset sticky mobile header when advancing questions');
+
+  const sentenceSrc = fs.readFileSync(path.join(root, 'src/pages/SentenceStructuresView.tsx'), 'utf8');
+  assert.match(sentenceSrc, /scroll-mt-16 lg:scroll-mt-6/, 'SentenceStructuresView must offset sticky mobile header');
+  assert.match(sentenceSrc, /prefers-reduced-motion: reduce/, 'SentenceStructuresView must respect reduced-motion preference');
+
+  const indexCssSrc = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
+  assert.match(indexCssSrc, /prefers-reduced-motion: reduce[\s\S]*scroll-behavior: auto !important/, 'index.css must disable smooth scrolling under prefers-reduced-motion');
+
   const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
   const lazyImports = appSrc.match(/lazy\(\(\)\s*=>/g) || [];
   assert.ok(
@@ -267,6 +291,8 @@ function testStaticArchitectureAndMobileGuards() {
     /inFlightVocabSyncRef|inFlightSentenceSyncRef/,
     'App.tsx must guard against duplicate concurrent Supabase fetches'
   );
+  assert.match(appSrc, /flushUserCloudProgressKeepalive/, 'App.tsx must flush progress with keepalive on tab/browser close');
+  assert.match(appSrc, /pagehide/, 'App.tsx must listen to pagehide for mobile browser restarts');
 
   const vercelJson = JSON.parse(
     fs.readFileSync(path.join(root, 'vercel.json'), 'utf8')
